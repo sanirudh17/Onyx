@@ -13,9 +13,7 @@ old model files are not automatically deleted; their app selections and download
 | Whisper Large v3 Turbo | Full precision Turbo conversion | 1,624,555,275 |
 | Whisper Large v3 Q5 | Large v3 family, higher resource use | 1,081,140,203 |
 
-The model selector does not rename TDT v3 as streaming. The first GGUF adapter
-uses complete recordings with speech-boundary chunking; native streaming must
-be separately tested before enabling it. CPU speed and accuracy depend on the
+Unified English uses native GPU streaming when available. TDT v3 and Cohere use complete-recording processing; their selectors do not describe them as streaming. CPU speed and accuracy depend on the
 machine, microphone, language and recording. Newer architecture or conversion
 does not guarantee every word will be more accurate.
 
@@ -55,10 +53,10 @@ interrupted or corrupt download does not replace the installed artifact.
 - [transcribe.cpp vocabulary fork](https://github.com/anomalyco/transcribe.cpp): MIT;
   Rust binding `transcribe-cpp` 0.4.1. Vulkan backend on Windows x64; CPU fallback remains available.
 - [Hex](https://github.com/anomalyco/hex): MIT. Its model catalog and session
-  lifecycle informed this integration; Typr's adapter is original code.
+  lifecycle informed this integration; Onyx's adapter is original code.
 
 Whisper.cpp v1.9.5's release notes point to Windows binary build **b5454**,
-already used by Typr. The release has no separate Windows binary assets.
+already used by Onyx. The release has no separate Windows binary assets.
 Keeping its matching executable/DLL set avoids mixing incompatible runtimes.
 This model update does not claim that the runtime was upgraded when it was
 already the current published Windows build.

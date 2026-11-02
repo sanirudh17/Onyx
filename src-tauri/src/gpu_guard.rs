@@ -18,7 +18,7 @@ pub fn initialize(directory: &Path) {
         let path = directory.join("gpu-start.pending");
         if std::fs::read_to_string(&path).ok().as_deref() == Some(key.as_str()) {
             CPU_ONLY.store(true, Ordering::SeqCst);
-            eprintln!("[Typr] Previous GPU initialization ended unexpectedly; using CPU for this build");
+            eprintln!("[Onyx] Previous GPU initialization ended unexpectedly; using CPU for this build");
         } else { let _ = std::fs::remove_file(&path); }
         let _ = KEY.set(key);
         let _ = PATH.set(path);

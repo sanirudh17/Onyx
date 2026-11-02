@@ -160,7 +160,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
     if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
 
     println!(
-        "[Typr] Starting persistent {} Whisper HTTP Server with model {:?}",
+        "[Onyx] Starting persistent {} Whisper HTTP Server with model {:?}",
         if gpu { "CUDA" } else { "CPU" }, model_path
     );
 
@@ -253,7 +253,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
                         }
                         CommandEvent::Terminated(status) => {
                             println!(
-                                "[Typr] whisper-server (pid {}) exited with code: {:?}",
+                                "[Onyx] whisper-server (pid {}) exited with code: {:?}",
                                 server_pid, status.code
                             );
                             // Only clear shared state if we are still the current server.
@@ -268,7 +268,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
                                 *CURRENT_MODEL.lock().unwrap() = None;
                             } else {
                                 println!(
-                                    "[Typr] (stale monitor for pid {}; a newer server is current — not clearing state)",
+                                    "[Onyx] (stale monitor for pid {}; a newer server is current — not clearing state)",
                                     server_pid
                                 );
                             }
@@ -286,7 +286,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
                 if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
                 if is_server_healthy().await {
                     println!(
-                        "[Typr] Persistent Whisper Server is healthy and ready in {:?}",
+                        "[Onyx] Persistent Whisper Server is healthy and ready in {:?}",
                         start_time.elapsed()
                     );
                     return Ok(());
@@ -309,7 +309,7 @@ async fn stop_server_inner() {
         child_guard.take()
     };
     if let Some(child) = child {
-        println!("[Typr] Terminating persistent Whisper Server...");
+        println!("[Onyx] Terminating persistent Whisper Server...");
         let _ = child.kill();
     }
     *CURRENT_MODEL.lock().unwrap() = None;
@@ -356,7 +356,7 @@ async fn wait_for_port_free() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    println!("[Typr] Warning: port 8080 still busy after 5s; starting new server anyway");
+    println!("[Onyx] Warning: port 8080 still busy after 5s; starting new server anyway");
 }
 
 /// Pings the server root to verify HTTP health.

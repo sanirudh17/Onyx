@@ -201,7 +201,7 @@ pub async fn transcribe_local(
 
     let chunks = crate::audio_chunker::split_into_chunks(&samples, sample_rate);
     println!(
-        "[Typr] Local Whisper transcribing {:.1}s in {} chunk(s), model {:?}",
+        "[Onyx] Local Whisper transcribing {:.1}s in {} chunk(s), model {:?}",
         samples.len() as f32 / sample_rate as f32,
         chunks.len(),
         model_path.file_name().unwrap_or_default()
@@ -209,7 +209,7 @@ pub async fn transcribe_local(
 
     // 1. Try persistent HTTP server first
     println!(
-        "[Typr] Attempting persistent local Whisper HTTP server execution with model {:?}",
+        "[Onyx] Attempting persistent local Whisper HTTP server execution with model {:?}",
         model_path
     );
     let http_start = Instant::now();
@@ -222,12 +222,12 @@ pub async fn transcribe_local(
     if !crate::whisper_server::warm_server_matches(current.as_deref(), &intended_key)
         || crate::whisper_server::current_backend_is_gpu() != gpu {
         println!(
-            "[Typr] Warm server model mismatch (have {:?}, want {}). Ensuring correct model...",
+            "[Onyx] Warm server model mismatch (have {:?}, want {}). Ensuring correct model...",
             current, intended_key
         );
         if let Err(e) = crate::whisper_server::ensure_running(app, model_path).await {
             println!(
-                "[Typr] Failed to ensure correct model server: {}. Will still try POST then sidecars...",
+                "[Onyx] Failed to ensure correct model server: {}. Will still try POST then sidecars...",
                 e
             );
         }
@@ -254,7 +254,7 @@ pub async fn transcribe_local(
         let chunk_bytes = match crate::audio_chunker::samples_to_wav_bytes(chunk.samples, sample_rate) {
             Ok(b) => b,
             Err(e) => {
-                println!("[Typr] Failed to convert chunk to WAV bytes: {}", e);
+                println!("[Onyx] Failed to convert chunk to WAV bytes: {}", e);
                 server_chunks_succeeded = false;
                 break;
             }
@@ -270,7 +270,7 @@ pub async fn transcribe_local(
             .await;
 
         if http_result.is_err() {
-            println!("[Typr] Direct POST failed. Ensuring persistent server is running...");
+            println!("[Onyx] Direct POST failed. Ensuring persistent server is running...");
             if let Ok(_) = crate::whisper_server::ensure_running(app, model_path).await {
                 http_result = local_client()
                     .post("http://127.0.0.1:8080/inference")
@@ -291,7 +291,7 @@ pub async fn transcribe_local(
                     match checked_transcript(&inf_res.text, chunk.samples, sample_rate) {
                         Ok(text) => parts.push((text, chunk.overlaps_previous)),
                         Err(e) => {
-                            println!("[Typr] Incomplete Whisper server chunk: {e}");
+                            println!("[Onyx] Incomplete Whisper server chunk: {e}");
                             server_chunks_succeeded = false;
                             break;
                         }
@@ -314,7 +314,7 @@ pub async fn transcribe_local(
         let elapsed = http_start.elapsed();
         let total_secs = samples.len() as f64 / sample_rate as f64;
         println!(
-            "[Typr] Persistent HTTP Whisper completed in {:?} (~{:.2}x realtime, {:.1}s audio). Output: {}",
+            "[Onyx] Persistent HTTP Whisper completed in {:?} (~{:.2}x realtime, {:.1}s audio). Output: {}",
             elapsed,
             elapsed.as_secs_f64() / total_secs.max(0.1),
             total_secs,
@@ -323,13 +323,13 @@ pub async fn transcribe_local(
         return Ok(text);
     }
 
-    println!("[Typr] Persistent HTTP server failed or incomplete. Falling back to sidecars...");
+    println!("[Onyx] Persistent HTTP server failed or incomplete. Falling back to sidecars...");
 
     // CUDA is attempted only after the user installs and enables it.
     if gpu {
         match run_sidecar_chunks(app, "whisper-cpp-cuda", model_path, &chunks, sample_rate, &cuda_threads).await {
             Ok(text) => return Ok(text),
-            Err(error) => println!("[Typr] NVIDIA Whisper failed: {error}. Recovering with CPU."),
+            Err(error) => println!("[Onyx] NVIDIA Whisper failed: {error}. Recovering with CPU."),
         }
     }
     run_sidecar_chunks(app, "whisper-cpp", model_path, &chunks, sample_rate, &cpu_threads).await

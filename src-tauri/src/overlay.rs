@@ -125,7 +125,7 @@ pub fn create_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
 }
 
 pub fn mark_overlay_ready(app: &AppHandle) {
-    println!("[Typr] Overlay readiness handshake received");
+    println!("[Onyx] Overlay readiness handshake received");
     set_overlay_ready(true);
     let pending = {
         let mut guard = PENDING_UPDATE.lock().unwrap();
@@ -155,7 +155,7 @@ pub async fn ensure_overlay_shown_and_visible(app: AppHandle) {
     }
 
     if !is_vis {
-        eprintln!("[Typr] Overlay not visible after retries, recreating window");
+        eprintln!("[Onyx] Overlay not visible after retries, recreating window");
         if let Ok(new_win) = create_overlay_window(&app) {
             let _ = new_win.set_always_on_top(true);
             reposition_overlay(&new_win);
@@ -193,7 +193,7 @@ fn start_watchdog_if_needed(app: &AppHandle) {
                     let (curr_state, curr_show) = get_current_state();
                     if is_active_state(&curr_state) && curr_show {
                         LAST_RECOVERY.store(clock_ms(), Ordering::SeqCst);
-                        eprintln!("[Typr] Watchdog detected invisible/missing overlay, recreating");
+                        eprintln!("[Onyx] Watchdog detected invisible/missing overlay, recreating");
                         heartbeat();
                         let main_handle = handle.clone();
                         if handle.run_on_main_thread(move || {

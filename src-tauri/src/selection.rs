@@ -779,11 +779,11 @@ mod native {
             }
         }
         if focused()?.2 != *target {
-            eprintln!("[Typr] Selection target changed before copy");
+            eprintln!("[Onyx] Selection target changed before copy");
             return Err(CHANGED.into());
         }
         if !native_focus_matches(target) {
-            eprintln!("[Typr] Native editing focus changed before copy");
+            eprintln!("[Onyx] Native editing focus changed before copy");
             return Err(CHANGED.into());
         }
         key_chord(enigo::Key::C)?;
@@ -809,7 +809,7 @@ mod native {
             };
             if !super::copy_origin_allowed(owner_process, target.process)
                 || !native_focus_matches(target) {
-                eprintln!("[Typr] Copied selection owner={owner_process:?}, expected={}, focus_matches={}", target.process, native_focus_matches(target));
+                eprintln!("[Onyx] Copied selection owner={owner_process:?}, expected={}, focus_matches={}", target.process, native_focus_matches(target));
                 // A different application copied something while Ctrl+C was in
                 // flight. Keep its newer clipboard rather than claiming ownership.
                 return Err(CHANGED.into());
@@ -841,7 +841,7 @@ mod native {
         };
         saved.restore()?;
         if focused()?.2 != *target {
-            eprintln!("[Typr] Selection target changed after copy");
+            eprintln!("[Onyx] Selection target changed after copy");
             return Err(CHANGED.into());
         }
         Ok(text)

@@ -16,7 +16,7 @@ pub fn log(app_dir: &Path, msg: &str) {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let line = format!("[{}] {}\n", secs, msg);
-    println!("[Typr] {}", msg);
+    println!("[Onyx] {}", msg);
     // Review saves now finish in the background. Keep a complete log record
     // together so a worker cannot splice its output into a stage/PERF line.
     let Ok(_write_guard) = LOG_WRITE.lock() else { return; };

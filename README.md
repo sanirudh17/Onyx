@@ -4,13 +4,13 @@
 
 # Onyx
 
-Previously Typr. Onyx retains the existing settings, downloaded models and updater connection.
+Onyx preserves your existing settings, history, dictionary, snippets and downloaded models across upgrades.
 
 **A fast, local-first voice-to-text dictation app for Windows.**
 
 Press a hotkey, speak, and your words are typed straight into the window you are already in — no cloud required, no accounts.
 
-[![Latest release](https://img.shields.io/github/v/release/sanirudh17/Typr?label=download&color=5e6ad2)](https://github.com/sanirudh17/Typr/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/sanirudh17/Onyx?label=download&color=5e6ad2)](https://github.com/sanirudh17/Onyx/releases/latest)
 [![License: MIT](https://img.shields.io/badge/license-MIT-5e6ad2.svg)](LICENSE)
 [![Platform: Windows](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6.svg)](#download--install)
 [![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%20v2-24c8db.svg)](https://v2.tauri.app/)
@@ -23,11 +23,18 @@ Press a hotkey, speak, and your words are typed straight into the window you are
 
 A voice-to-text dictation app for Windows. Press a hotkey, speak, and your words are typed into whatever window you are already in — Gmail, VS Code, WhatsApp, a terminal.
 
-Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or Cohere, or with optional NVIDIA acceleration for Whisper — or through the **Groq Cloud API** when you want the lowest latency. An optional AI pass cleans up filler words and punctuation, and can match its writing style to the app you are dictating into.
+Transcription can run fully offline with Whisper, Parakeet or Cohere. Parakeet and Cohere automatically use Vulkan on supported Windows x64 GPUs, with CPU fallback. Whisper supports CPU inference and an optional NVIDIA CUDA runtime. Groq Cloud speech recognition and optional AI cleanup require a network connection.
 
 > **New here?** Follow the step-by-step [**Setup guide**](#download--install) — about five minutes, and it covers the one-time model download.
 
 ---
+
+## Onyx 0.4.1
+
+This release adds current Parakeet and Cohere local models, automatic Vulkan
+acceleration, improved recording recovery, independent editing and cleanup model
+choices, and a refined glass interface. Saved history and statistics appear together
+on startup. Read the [full changelog](CHANGELOG.md) for the complete update.
 
 ## Contents
 
@@ -117,7 +124,7 @@ Everything between releasing the hotkey and text appearing runs as one pipeline.
    (cpal, any rate)          (what every Whisper model expects)
         │
         ▼
-  transcription ───────────► Local Whisper (CPU / optional GPU) · Local Parakeet (CPU) · Groq Cloud
+  transcription ───────────► Local Whisper (CPU / optional GPU) · Local Parakeet / Cohere (Vulkan or CPU) · Groq Cloud
                              long audio is split at speech boundaries first
         │
         ▼
@@ -155,7 +162,7 @@ Everything between releasing the hotkey and text appearing runs as one pipeline.
 | Runs on | CPU; optional NVIDIA CUDA | Automatic Vulkan on Windows x64; CPU fallback | Automatic Vulkan on Windows x64; CPU fallback | Groq servers |
 | Network for recognition | None | None | None | Required |
 | Audio leaves your machine | No | No | No | Yes |
-| Model download | ~574 MB?1.62 GB | ~731?740 MB | ~2.41 GB | None |
+| Model download | 574 MB to 1.63 GB | 731 MB to 740 MB | 2.41 GB | None |
 | Languages | Multilingual | Unified English or TDT v3 multilingual | Multilingual | Multilingual |
 
 AI cleanup is a separate optional cloud stage for every speech engine. Latency
@@ -164,6 +171,23 @@ See [development measurements and limits](docs/UI_AND_BUG_FIXES_REVIEW.md).
 
 
 Groq offers two speech models. `whisper-large-v3` is the more accurate of the two and is the default; `whisper-large-v3-turbo` trades some accuracy for lower latency.
+
+### Current local model downloads
+
+| Engine | Model | Approximate download |
+|---|---|---:|
+| Whisper | Large v3 Turbo Q5 | 574 MB |
+| Whisper | Large v3 Turbo F16 | 1.63 GB |
+| Whisper | Large v3 Q5 | 1.08 GB |
+| Parakeet | Unified English Q8 | 731 MB |
+| Parakeet | TDT v3 multilingual Q8, 25 languages | 740 MB |
+| Cohere | Transcribe 03-2026 Q8 | 2.41 GB |
+
+Unified English supports native GPU streaming. TDT v3 and Cohere use
+complete-recording processing. Local models download separately from the installer;
+Onyx verifies their size and SHA-256 before making them available. First preparation
+can take longer than later dictation, and memory use exceeds the model file size.
+Recognition quality and speed depend on hardware, language, microphone and audio.
 
 **AI cleanup models**
 
@@ -219,8 +243,8 @@ Qwen is the bootstrap default. Fallback cleanup prefers another available family
 
 ### Step 1 — Install the app
 
-1. Go to the [**Releases page**](https://github.com/sanirudh17/Typr/releases/latest).
-2. Under **Assets**, download **`Typr_0.4.0_x64-setup.exe`** *(the `.msi` is an alternative if your workplace requires MSI)*.
+1. Go to the [**Releases page**](https://github.com/sanirudh17/Onyx/releases/latest).
+2. Under **Assets**, download **`Onyx_0.4.1_x64-setup.exe`** *(the `.msi` is an alternative if your workplace requires MSI)*.
 3. Run it. Windows SmartScreen may warn you because the installer is not code-signed — click **More info → Run anyway**.
 4. Launch **Onyx**. It opens on the **Home** tab, which will be empty until you dictate for the first time. The tabs down the left side are where everything below happens.
 
@@ -311,7 +335,7 @@ Nothing is ever downloaded or installed without you clicking **Update**.
 
 You can check whenever you like from **General → Updates**. A failed check on startup is silent by design (no network, or GitHub rate-limiting, is not something worth interrupting you for); press the button and it will tell you exactly what went wrong.
 
-> **Coming from 0.1.0 or 0.1.1?** Those builds have no updater in them, so this one time you need to download and run the installer from the [Releases page](https://github.com/sanirudh17/Typr/releases/latest) yourself. Install it over your existing copy — nothing is lost. Every update after that is automatic.
+> **Coming from 0.1.0 or 0.1.1?** Those builds have no updater in them, so this one time you need to download and run the installer from the [Releases page](https://github.com/sanirudh17/Onyx/releases/latest) yourself. Install it over your existing copy — nothing is lost. Every update after that is automatic.
 >
 > **On 0.1.2?** You can update from inside the app, but 0.1.2 has no title-bar message — it only shows the new version under **General → Updates**, so you have to look. From 0.1.3 on, Onyx comes and tells you.
 
@@ -322,8 +346,8 @@ Version 0.4.0 includes the CPU runtime in the small installer. For optional NVID
 ## Building from Source
 
 **Prerequisites**
-- [Node.js](https://nodejs.org) 18 or newer
-- [Rust](https://rustup.rs) 1.75+ (stable)
+- [Node.js](https://nodejs.org), current LTS (Node 22 or newer)
+- [Rust](https://rustup.rs), current stable toolchain
 - Visual Studio Build Tools with the C++ workload, and the [Tauri v2 prerequisites](https://tauri.app/start/prerequisites/)
 
 ### Sidecar binaries (required)
@@ -346,11 +370,24 @@ pinned SHA-256, extracted through a flat filename allowlist, and validated
 before becoming selectable. CPU remains available if downloading or CUDA fails.
 Local Parakeet and Cohere do not need this download.
 
+### Vulkan build runtime
+
+Windows x64 GGUF inference requires the Vulkan SDK during compilation. Set
+`VULKAN_SDK` to its installation directory, then stage the pinned redistributable
+loader (the SDK and GPU drivers are not bundled):
+
+```powershell
+powershell -NoProfile -File scripts/prepare-vulkan-runtime.ps1
+```
+
+The native build also requires CMake and the C++ tools. Local inference is built
+with conservative AVX2/FMA/F16C settings; older CPUs have not been validated.
+
 ### Run and build
 
 ```bash
-git clone https://github.com/sanirudh17/Typr.git
-cd Typr
+git clone https://github.com/sanirudh17/Onyx.git
+cd Onyx
 npm install
 
 npm run tauri dev     # development
@@ -358,8 +395,8 @@ npm run tauri build   # installers
 ```
 
 Installers land in:
-- `src-tauri/target/release/bundle/nsis/Typr_0.4.0_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/Typr_0.4.0_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/Onyx_0.4.1_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/Onyx_0.4.1_x64_en-US.msi`
 
 Speech models are downloaded separately through Engine settings and stored in app data.
 
@@ -372,8 +409,8 @@ The signing tool requires a nonempty password and rejects the revoked key.
 
 ```powershell
 npm run tauri -- build --ci --no-sign --bundles nsis,msi
-powershell -NoProfile -File scripts/sign-local-release.ps1 -Version 0.4.0
-powershell -NoProfile -File scripts/write-latest-json.ps1 -Version 0.4.0 -NotesFile release-notes-v0.4.0.md
+powershell -NoProfile -File scripts/sign-local-release.ps1 -Version 0.4.1
+powershell -NoProfile -File scripts/write-latest-json.ps1 -Version 0.4.1 -NotesFile release-notes-v0.4.1.md
 ```
 
 The local signing script reads the external key and a Windows-protected password, restores its
@@ -384,13 +421,13 @@ fetches `latest.json` from the latest release tag. Do not publish an unverified 
 
 ```json
 {
-  "version": "0.4.0",
+  "version": "0.4.1",
   "notes": "What changed",
   "pub_date": "2026-10-11T00:00:00Z",
   "platforms": {
     "windows-x86_64": {
       "signature": "<contents of the .sig file>",
-      "url": "https://github.com/sanirudh17/Typr/releases/download/v0.4.0/Typr_0.4.0_x64-setup.exe"
+      "url": "https://github.com/sanirudh17/Onyx/releases/download/v0.4.1/Onyx_0.4.1_x64-setup.exe"
     }
   }
 }
@@ -418,7 +455,7 @@ npx tsc --noEmit             # frontend typecheck
 | Frontend | TypeScript, vanilla CSS, [Vite](https://vitejs.dev) |
 | Audio capture | [`cpal`](https://github.com/RustAudio/cpal) |
 | Local inference | [`whisper.cpp`](https://github.com/ggml-org/whisper.cpp) on CPU or optional CUDA, run as a sidecar |
-| Local Parakeet | [sherpa-onnx](https://k2-fsa.github.io/sherpa/onnx/) (statically linked), NVIDIA Parakeet TDT 0.6B |
+| Local Parakeet / Cohere | Pinned GGUF inference through transcribe.cpp, with Vulkan acceleration and CPU fallback |
 | Cloud transcription | Groq (`whisper-large-v3`, `whisper-large-v3-turbo`) |
 | AI cleanup | Groq chat completions (Qwen 3.8, GPT-OSS) |
 | System integration | Win32 APIs for foreground-window detection, global hotkeys, keystroke injection |
@@ -439,7 +476,7 @@ Onyx/
     │   ├── audio.rs            # capture, resampling, level metering
     │   ├── transcribe_local.rs
     │   ├── transcribe_groq.rs
-    │   ├── transcribe_parakeet.rs # in-process CPU engine, cached recognizer
+    │   ├── transcribe_parakeet.rs # local GGUF engine and streaming sessions
     │   ├── audio_chunker.rs    # split long audio at speech boundaries
     │   ├── whisper_server.rs   # local sidecar lifecycle
     │   ├── ai_postprocess.rs   # profiles, prompts, model fallback

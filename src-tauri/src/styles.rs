@@ -93,9 +93,9 @@ impl StyleConfig {
             match std::fs::read_to_string(&path) {
                 Ok(data) => match serde_json::from_str(&data) {
                     Ok(config) => return config,
-                    Err(e) => eprintln!("[Typr] Failed to parse styles.json: {}", e),
+                    Err(e) => eprintln!("[Onyx] Failed to parse styles.json: {}", e),
                 },
-                Err(e) => eprintln!("[Typr] Failed to read styles.json: {}", e),
+                Err(e) => eprintln!("[Onyx] Failed to read styles.json: {}", e),
             }
         }
         Self::default()

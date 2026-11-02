@@ -25,4 +25,4 @@ Windows 10/11, 64-bit. An NVIDIA GPU is optional — use Local Parakeet or Groq 
 
 Windows SmartScreen will warn about an unrecognised publisher — choose **More info → Run anyway**.
 
-**Full changelog:** https://github.com/sanirudh17/Typr/compare/v0.1.4...v0.1.5
+**Full changelog:** https://github.com/sanirudh17/Onyx/compare/v0.1.4...v0.1.5

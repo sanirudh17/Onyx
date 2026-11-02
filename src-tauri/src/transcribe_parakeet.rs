@@ -93,7 +93,7 @@ fn recognizer_config(model_dir: &Path, num_threads: usize) -> sherpa_onnx::Offli
         Some(model_dir.join("tokens.txt").to_string_lossy().into_owned());
     config.model_config.num_threads = num_threads as i32;
     config.model_config.model_type = Some("nemo_transducer".to_string());
-    println!("[Typr] Parakeet CPU threads={num_threads}, decoder=greedy_search, target_rms=0.20");
+    println!("[Onyx] Parakeet CPU threads={num_threads}, decoder=greedy_search, target_rms=0.20");
     // The previous beam-8 choice improved a small keyword score but silently
     // omitted complete clauses in the retained fast/normal microphone clips.
     // Native A/B with identical audio recovered those clauses using greedy
@@ -323,7 +323,7 @@ pub fn try_release_active_model() {
     try_release_legacy();
 }
 fn try_release_legacy() {
-    if let Ok(mut guard) = RECOGNIZER.try_lock() { if guard.take().is_some() { println!("[Typr] Released idle Parakeet model"); } }
+    if let Ok(mut guard) = RECOGNIZER.try_lock() { if guard.take().is_some() { println!("[Onyx] Released idle Parakeet model"); } }
 }
 
 /// Build and cache the recognizer WITHOUT transcribing, so the first dictation after Parakeet
@@ -348,11 +348,11 @@ pub fn prewarm(model_dir: &Path) -> Result<(), String> {
     if needs_build {
         let started = std::time::Instant::now();
         println!(
-            "[Typr] Prewarming Parakeet model {}...",
+            "[Onyx] Prewarming Parakeet model {}...",
             model_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
         );
         *guard = Some((model_dir.to_path_buf(), build_recognizer(model_dir)?));
-        println!("[Typr] Parakeet model ready in {:?}", started.elapsed());
+        println!("[Onyx] Parakeet model ready in {:?}", started.elapsed());
     }
     Ok(())
 }
@@ -404,7 +404,7 @@ pub async fn transcribe_parakeet(
         // Logged because the Whisper path announces itself loudly and this one did not, which
         // made a run on the wrong engine impossible to spot in the console.
         println!(
-            "[Typr] Parakeet transcribing {:.1}s in {} chunk(s), model {}",
+            "[Onyx] Parakeet transcribing {:.1}s in {} chunk(s), model {}",
             samples.len() as f32 / sample_rate as f32,
             chunks.len(),
             model_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
@@ -416,7 +416,7 @@ pub async fn transcribe_parakeet(
             parts.push(decode_chunk(recognizer, chunk.samples, start as f32 / sample_rate as f32, chunk.overlaps_previous)?);
         }
         let merged = audio_chunker::merge_timed_chunks(&parts);
-        println!("[Typr] Parakeet completed in {:?}", started.elapsed());
+        println!("[Onyx] Parakeet completed in {:?}", started.elapsed());
         Ok(merged)
     })
     .await

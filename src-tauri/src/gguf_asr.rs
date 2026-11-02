@@ -86,10 +86,10 @@ pub fn request_prewarm(directory: &Path) {
                 None => return,
             }
         };
-        if let Err(error) = prepare(&next, true) { eprintln!("[Typr] Local preparation: {error}"); }
+        if let Err(error) = prepare(&next, true) { eprintln!("[Onyx] Local preparation: {error}"); }
     }) {
         WARM_REQUESTS.lock().unwrap().running = false;
-        eprintln!("[Typr] Could not start model preparation: {error}");
+        eprintln!("[Onyx] Could not start model preparation: {error}");
     }
 }
 
@@ -135,7 +135,7 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
             let (ready, _) = standby.take().unwrap();
             *standby = cache.take().map(|old| (old, std::time::Instant::now()));
             *cache = Some(ready);
-            println!("[Typr] Reused prepared local model from brief standby");
+            println!("[Onyx] Reused prepared local model from brief standby");
             return Ok(cache.as_ref().unwrap().model.clone());
         }
         // Retain at most one previous model, with measured headroom for the new
@@ -156,7 +156,7 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
             // Release standby before retrying any native load failure.
             if let Ok(mut standby) = STANDBY.lock() { *standby = None; }
             if backend == Backend::Cpu { return Err(error); }
-            eprintln!("[Typr] Accelerated model load failed; retrying on CPU: {error}");
+            eprintln!("[Onyx] Accelerated model load failed; retrying on CPU: {error}");
             Model::load_with(path, &ModelOptions { backend: Backend::Cpu, ..Default::default() }).map_err(|e| e.to_string())
         })
         .map_err(|e| format!("Could not load the local speech model: {e}"))?;
@@ -167,7 +167,7 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
     if !matches!(device.device_type, DeviceType::Gpu) {
         if let Ok(mut standby) = STANDBY.lock() { *standby = None; }
     }
-    println!("[Typr] GGUF model ready: architecture={} variant={} backend={} device={}", model.arch(), model.variant(), device.kind, device.description);
+    println!("[Onyx] GGUF model ready: architecture={} variant={} backend={} device={}", model.arch(), model.variant(), device.kind, device.description);
     *cache = Some(CachedModel { path: path.to_path_buf(), model: model.clone(), warmed: false, stream_ready: false, device_type: device.device_type, last_run: None });
     Ok(model)
 }
@@ -194,7 +194,7 @@ fn prepare(directory: &Path, selected_only: bool) -> Result<(), String> {
     if selected_only && !still_selected(directory) { return Ok(()); }
     let result = warm_cached(&path, selected_only.then_some(directory));
     if result.is_err() && accelerated {
-        eprintln!("[Typr] GPU preparation failed; preparing CPU fallback instead");
+        eprintln!("[Onyx] GPU preparation failed; preparing CPU fallback instead");
         load_backend(&path, true)?;
         if selected_only && !still_selected(directory) { return Ok(()); }
         return warm_cached(&path, selected_only.then_some(directory));
@@ -230,11 +230,11 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
                 Ok(())
             })();
             loaded.stream_ready = probe.is_ok();
-            if let Err(error) = probe { eprintln!("[Typr] Streaming probe failed; batch recognition remains available: {error}"); }
+            if let Err(error) = probe { eprintln!("[Onyx] Streaming probe failed; batch recognition remains available: {error}"); }
         }
         loaded.warmed = true;
         loaded.last_run = Some(std::time::Instant::now());
-        println!("[Typr] Local inference graph warmed in {}ms", started.elapsed().as_millis());
+        println!("[Onyx] Local inference graph warmed in {}ms", started.elapsed().as_millis());
     }
     Ok(())
 }
@@ -366,7 +366,7 @@ pub async fn transcribe_with_vocabulary(directory: &Path, audio: &Path, vocabula
         let model = load(&directory.join("model.gguf"))?;
         let result = decode_samples(&model, &samples, &vocabulary);
         if result.as_ref().is_err_and(|error| should_retry_on_cpu(error)) && model.device().is_ok_and(|d| matches!(d.device_type, DeviceType::Gpu | DeviceType::Igpu)) {
-            eprintln!("[Typr] Accelerated decode failed; retrying the complete recording on CPU");
+            eprintln!("[Onyx] Accelerated decode failed; retrying the complete recording on CPU");
             // Never combine partial GPU output with a retry. Keep the CPU model
             // cached after a driver failure instead of failing on every capture.
             drop(model);
@@ -391,7 +391,7 @@ fn decode_samples(model: &Model, samples: &[f32], vocabulary: &[String]) -> Resu
         let mut options = RunOptions::default();
         if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
         let device = model.device().map_err(|e| format!("Could not identify inference device: {e}"))?;
-        println!("[Typr] Local recognition vocabulary_terms={} backend={}", options.vocabulary.len(), device.kind);
+        println!("[Onyx] Local recognition vocabulary_terms={} backend={}", options.vocabulary.len(), device.kind);
         // Use the already normalized capture, without the legacy int8-specific
         // gain adjustment. Keep speech-boundary chunking for long dictations.
         let mut session = model.session_with(&session_options(device.device_type))

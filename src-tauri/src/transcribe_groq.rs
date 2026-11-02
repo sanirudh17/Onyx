@@ -81,7 +81,7 @@ async fn transcribe_groq_inner(
 
     let chunks = crate::audio_chunker::split_into_chunks(&samples, sample_rate);
     println!(
-        "[Typr] Groq transcribing {:.1}s in {} chunk(s), model {}",
+        "[Onyx] Groq transcribing {:.1}s in {} chunk(s), model {}",
         samples.len() as f32 / sample_rate as f32,
         chunks.len(),
         groq_model_id(model)
@@ -92,7 +92,7 @@ async fn transcribe_groq_inner(
     // parallel it's the slowest chunk alone). Order is preserved for merge_chunk_texts.
     let futures = chunks.iter().map(|chunk| async move {
         if crate::speech_detection::confidently_silent_chunk(chunk.samples, sample_rate) {
-            println!("[Typr] Skipping confirmed silent cloud chunk");
+            println!("[Onyx] Skipping confirmed silent cloud chunk");
             return Ok::<(String, bool), String>((String::new(), chunk.overlaps_previous));
         }
         let chunk_bytes = crate::audio_chunker::samples_to_wav_bytes(chunk.samples, sample_rate)?;
@@ -110,7 +110,7 @@ async fn transcribe_groq_inner(
 
     let merged = crate::audio_chunker::merge_chunk_texts(&parts);
     println!(
-        "[Typr] Groq transcription completed successfully in {:?}",
+        "[Onyx] Groq transcription completed successfully in {:?}",
         started_at.elapsed()
     );
     Ok(merged)
@@ -139,7 +139,7 @@ async fn post_groq_chunk(
             .text("response_format", "verbose_json")
             .part("file", file_part);
 
-        println!("[Typr] Sending Groq transcription attempt {}/{}", attempt, max_retries);
+        println!("[Onyx] Sending Groq transcription attempt {}/{}", attempt, max_retries);
 
         let response_result = groq_client()
             .post("https://api.groq.com/openai/v1/audio/transcriptions")
@@ -168,7 +168,7 @@ async fn post_groq_chunk(
                         && status != reqwest::StatusCode::TOO_MANY_REQUESTS
                         && status != reqwest::StatusCode::REQUEST_TIMEOUT
                     {
-                        println!("[Typr] Non-retryable Groq client error: {}. Aborting retries.", status);
+                        println!("[Onyx] Non-retryable Groq client error: {}. Aborting retries.", status);
                         break;
                     }
                 }
@@ -181,7 +181,7 @@ async fn post_groq_chunk(
         if attempt < max_retries {
             let delay = Duration::from_millis(300 * attempt as u64);
             println!(
-                "[Typr] Groq transcription attempt {} failed: {}. Retrying in {:?}...",
+                "[Onyx] Groq transcription attempt {} failed: {}. Retrying in {:?}...",
                 attempt, last_error, delay
             );
             tokio::time::sleep(delay).await;

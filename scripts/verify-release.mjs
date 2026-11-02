@@ -51,7 +51,7 @@ assert.equal(manifest.notes, notes);
 assert.ok(Number.isFinite(Date.parse(manifest.pub_date)));
 assert.equal(manifest.platforms['windows-x86_64'].signature, signature);
 assert.equal(manifest.platforms['windows-x86_64'].url,
-  `https://github.com/sanirudh17/Typr/releases/download/${tag}/${path.basename(paths[0])}`);
+  `https://github.com/sanirudh17/Onyx/releases/download/${tag}/${path.basename(paths[0])}`);
 const checksums = fs.readFileSync(paths[4], 'utf8').trim().split(/\r?\n/);
 assert.equal(checksums.length, paths.length - 1);
 for (const file of paths.slice(0, -1)) {
@@ -61,7 +61,7 @@ console.log(candidate ? 'Local candidate verified: versions, installers, cryptog
 if (process.argv.includes('--remote')) {
   assert.equal(candidate, false, 'Candidate verification cannot claim publication');
   // GitHub's tag endpoint excludes drafts; owner-visible release listing includes them.
-  const release = JSON.parse(shell('gh', ['api', 'repos/sanirudh17/Typr/releases?per_page=100']))
+  const release = JSON.parse(shell('gh', ['api', 'repos/sanirudh17/Onyx/releases?per_page=100']))
     .find(release => release.tag_name === tag);
   assert.ok(release, 'Release not found in the repository.');
   assert.equal(release.tag_name, tag);
@@ -79,7 +79,7 @@ if (process.argv.includes('--remote')) {
   if (process.argv.includes('--published')) {
     assert.equal(release.draft, false);
     assert.equal(release.prerelease, false);
-    const latest = JSON.parse(shell('gh', ['api', 'repos/sanirudh17/Typr/releases/latest']));
+    const latest = JSON.parse(shell('gh', ['api', 'repos/sanirudh17/Onyx/releases/latest']));
     assert.equal(latest.tag_name, tag);
   }
   console.log(`GitHub release verified: ${release.html_url}; draft=${release.draft}; all uploaded digests match local files.`);

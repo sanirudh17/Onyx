@@ -283,7 +283,7 @@ impl AudioRecorder {
         let sample_rate = default_config.sample_rate().0;
         let channels = default_config.channels();
 
-        println!("[Typr] Mic config: {}Hz, {} channels", sample_rate, channels);
+        println!("[Onyx] Mic config: {}Hz, {} channels", sample_rate, channels);
 
         self.source_sample_rate = sample_rate;
         self.source_channels = channels;
@@ -422,7 +422,7 @@ impl AudioRecorder {
                     }
                 },
                 move |err| {
-                    eprintln!("[Typr] Audio stream error: {}", err);
+                    eprintln!("[Onyx] Audio stream error: {}", err);
                     stream_errored.store(true, std::sync::atomic::Ordering::Relaxed);
                 },
                 None,
@@ -435,7 +435,7 @@ impl AudioRecorder {
         self.active_setting = Some(mic_name.to_string());
         self.active_resolved_name = Some(res.target.clone());
         self.stream_errored.store(false, std::sync::atomic::Ordering::Relaxed);
-        println!("[Typr] Audio stream (re)built (paused) for '{}' (device '{}')", mic_name, res.target);
+        println!("[Onyx] Audio stream (re)built (paused) for '{}' (device '{}')", mic_name, res.target);
         Ok(MicStartInfo { active_device: res.target, fell_back: res.fell_back, changed: true })
     }
 
@@ -475,7 +475,7 @@ impl AudioRecorder {
         if let Some(ref s) = self.stream {
             s.0.play().map_err(|e| e.to_string())?;
         }
-        println!("[Typr] Audio recording started");
+        println!("[Onyx] Audio recording started");
         Ok(info)
     }
 
@@ -498,7 +498,7 @@ impl AudioRecorder {
         if let Some(ref s) = self.stream {
             let _ = s.0.pause();
         }
-        println!("[Typr] Audio recording stopped (mic paused)");
+        println!("[Onyx] Audio recording stopped (mic paused)");
 
         let samples = self.samples.lock().unwrap();
         if samples.is_empty() {
@@ -523,7 +523,7 @@ impl AudioRecorder {
         let no_speech = match crate::speech_detection::contains_speech(&pcm, 16_000) {
             Ok(found) => !found,
             Err(error) => {
-                eprintln!("[Typr] Speech detection unavailable; using signal gate: {error}");
+                eprintln!("[Onyx] Speech detection unavailable; using signal gate: {error}");
                 is_silent_capture(&samples, self.source_sample_rate * self.source_channels as u32, gain_factor)
             }
         };
@@ -532,7 +532,7 @@ impl AudioRecorder {
         }
         *self.stopped_pcm.lock().unwrap() = Some(pcm);
 
-        println!("[Typr] Captured {} raw samples", samples.len());
+        println!("[Onyx] Captured {} raw samples", samples.len());
         Ok(duration_secs)
     }
 
@@ -562,7 +562,7 @@ impl AudioRecorder {
         let tail_silence_samples = (16000.0 * 0.400) as usize;
         resampled.extend(std::iter::repeat(0.0f32).take(tail_silence_samples));
         println!(
-            "[Typr] Audio preprocessed: resampled to {} samples @ 16kHz, pre-p95: {:.4}, post-p95: {:.4}, clips: {}, tail150: {:.4} ({:.2}x speech level)",
+            "[Onyx] Audio preprocessed: resampled to {} samples @ 16kHz, pre-p95: {:.4}, post-p95: {:.4}, clips: {}, tail150: {:.4} ({:.2}x speech level)",
             resampled.len(), diagnostics.p95_rms, diagnostics.post_rms, diagnostics.clip_count, tail_150, tail_ratio
         );
 
@@ -611,7 +611,7 @@ impl AudioRecorder {
         // of the next recording, and `Recorder::stop_and_transcribe` calls `clear_samples()`
         // once the engine has finished with it.
 
-        println!("[Typr] WAV saved to {:?}", output_path);
+        println!("[Onyx] WAV saved to {:?}", output_path);
         Ok(())
     }
 

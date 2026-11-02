@@ -28,7 +28,7 @@ $json = @{
     platforms = @{
         'windows-x86_64' = @{
             signature = $sig
-            url       = "https://github.com/sanirudh17/Typr/releases/download/v$Version/Onyx_${Version}_x64-setup.exe"
+            url       = "https://github.com/sanirudh17/Onyx/releases/download/v$Version/Onyx_${Version}_x64-setup.exe"
         }
     }
 }

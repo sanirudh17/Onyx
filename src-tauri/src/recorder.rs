@@ -279,9 +279,9 @@ impl Recorder {
                 match transcribe_parakeet::start_live_session(model_dir, self.audio_recorder.clone()) {
                     Ok(session) => {
                         *self.parakeet_session.lock().unwrap() = Some(session);
-                        println!("[Typr] Started Parakeet v3 buffered streaming session");
+                        println!("[Onyx] Started Parakeet v3 buffered streaming session");
                     }
-                    Err(e) => eprintln!("[Typr] Parakeet buffered start failed; retaining batch path: {e}"),
+                    Err(e) => eprintln!("[Onyx] Parakeet buffered start failed; retaining batch path: {e}"),
                 }
             }
         }
@@ -291,7 +291,7 @@ impl Recorder {
                 n == transcribe_parakeet::model_dir_name("unified-en"))) {
                 match crate::gguf_stream::Live::start(directory, self.audio_recorder.clone(), recognition_terms) {
                     Ok(live) => { *self.unified_session.lock().unwrap() = Some(live); }
-                    Err(error) => eprintln!("[Typr] Unified streaming unavailable; retaining batch path: {error}"),
+                    Err(error) => eprintln!("[Onyx] Unified streaming unavailable; retaining batch path: {error}"),
                 }
             }
         }

@@ -1,4 +1,4 @@
-# Typr — Agent Reference
+# Onyx — Agent Reference
 
 This file is for future coding agents (and humans) working on Typr. It captures invariants that have caused regressions.
 
@@ -19,7 +19,7 @@ This file is for future coding agents (and humans) working on Typr. It captures 
   1. `show_main_window` command and safety valve (non-`--hidden` path)
   2. tray `on_menu_event("show")`
   3. `on_tray_icon_event` left-click
-- `src-tauri/src/main.rs` → `try_focus_existing_window()` for the second-process case (single-instance mutex `Local\TyprSingleInstanceMutex`). Second launch of `Typr.exe` while hidden to tray must find the existing `"Typr"` HWND via `FindWindowW`, `ShowWindow(SW_RESTORE)`, `SetWindowPos` centered at `(screen_w-1160)/2, (screen_h-720)/2`, `SetForegroundWindow`. Otherwise the user sees "nothing happened".
+- `src-tauri/src/main.rs` → `try_focus_existing_window()` for the second-process case (single-instance mutex `Local\TyprSingleInstanceMutex`). Second launch of `onyx.exe` while hidden to tray must find the existing `"Onyx"` HWND (with a legacy `"Typr"` fallback) via `FindWindowW`, `ShowWindow(SW_RESTORE)`, `SetWindowPos` centered at `(screen_w-1160)/2, (screen_h-720)/2`, `SetForegroundWindow`. Otherwise the user sees "nothing happened".
 
 If you change window size, update both `tauri.conf.json` and the `win_w/win_h` constants in `try_focus_existing_window`.
 
