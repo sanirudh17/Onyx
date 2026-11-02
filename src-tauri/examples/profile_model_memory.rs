@@ -22,14 +22,14 @@ fn main() {
     }
     let dir=std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("com.typr.app");
     snapshot("empty");
-    typr_lib::transcribe_nemotron::prewarm(&dir.join(typr_lib::transcribe_nemotron::model_dir_name("v3_5"))).unwrap();
-    snapshot("nemotron_loaded");
+    typr_lib::transcribe_cohere::prewarm(&dir.join(typr_lib::transcribe_cohere::model_dir_name("v3_5"))).unwrap();
+    snapshot("cohere_loaded");
     let start=cpu(); std::thread::sleep(Duration::from_secs(2));
-    println!("{{\"stage\":\"nemotron_idle\",\"cpuPercentOneCore\":{:.2}}}",(cpu()-start) as f64 / 200000.0);
+    println!("{{\"stage\":\"cohere_idle\",\"cpuPercentOneCore\":{:.2}}}",(cpu()-start) as f64 / 200000.0);
     typr_lib::transcribe_parakeet::prewarm(&dir.join(typr_lib::transcribe_parakeet::model_dir_name("v3"))).unwrap();
     snapshot("both_loaded_old_behavior");
     typr_lib::model_cache::reap("parakeet");
-    snapshot("parakeet_selected_nemotron_released");
+    snapshot("parakeet_selected_cohere_released");
     typr_lib::model_cache::reap("cloud");
     snapshot("all_released");
 }

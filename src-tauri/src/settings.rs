@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::context_detector::AppRule;
+static SAVE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Native runtime preference shared with the framework-independent library.
 pub struct RuntimeSettings {
@@ -24,8 +25,10 @@ pub struct Settings {
     pub hotkey: String,
     #[serde(rename = "parakeetModel", default = "default_parakeet_model")]
     pub parakeet_model: String,
-    #[serde(rename = "nemotronModel", default = "default_nemotron_model")]
-    pub nemotron_model: String,
+    #[serde(rename = "localModelCatalogVersion", default)]
+    pub local_model_catalog_version: u32,
+    #[serde(rename = "cohereModel", default = "default_cohere_model")]
+    pub cohere_model: String,
     #[serde(rename = "cloudModel", default = "default_cloud_model")]
     pub cloud_model: String,
     #[serde(rename = "aiEnabled", default)]
@@ -89,12 +92,10 @@ fn default_write_hotkey() -> String { "CmdOrCtrl+Shift+W".into() }
 fn default_whisper_acceleration() -> String { "cpu".into() }
 
 fn default_parakeet_model() -> String {
-    "v3".to_string()
+    "unified-en".to_string()
 }
 
-fn default_nemotron_model() -> String {
-    "v3_5".to_string()
-}
+fn default_cohere_model() -> String { "03_2026".into() }
 
 fn default_cloud_model() -> String {
     "accurate".to_string()
@@ -140,13 +141,14 @@ impl Default for Settings {
         Self {
             microphone: "default".to_string(),
             engine: "local".to_string(),
-            whisper_model: "medium.en-q5_0".to_string(),
+            whisper_model: "large-v3-turbo-q5_0".to_string(),
             whisper_acceleration: default_whisper_acceleration(),
             groq_api_key: String::new(),
             recording_mode: "toggle".to_string(),
             hotkey: "CmdOrCtrl+Shift+Space".to_string(),
-            parakeet_model: "v3".to_string(),
-            nemotron_model: "v3_5".to_string(),
+            parakeet_model: "unified-en".to_string(),
+            local_model_catalog_version: 2,
+            cohere_model: default_cohere_model(),
             cloud_model: "accurate".to_string(),
             ai_enabled: false,
             ai_model: "qwen/qwen3.8-27b".to_string(),
@@ -177,6 +179,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn uses_cloud_during_dictation(&self) -> bool { self.engine == "cloud" || self.ai_enabled }
     pub fn config_path(app_dir: &PathBuf) -> PathBuf {
         app_dir.join("config.json")
     }
@@ -184,7 +187,7 @@ impl Settings {
     pub fn load(app_dir: &PathBuf) -> Self {
         let path = Self::config_path(app_dir);
         let mut settings: Self = match fs::read_to_string(&path) {
-            Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
+            Ok(contents) => Self::recover_fields(&contents),
             Err(_) => Self::default(),
         };
         settings.normalize_startup();
@@ -192,16 +195,57 @@ impl Settings {
     }
 
     pub fn save(&self, app_dir: &PathBuf) -> Result<(), String> {
+        use std::io::Write;
         let path = Self::config_path(app_dir);
         fs::create_dir_all(app_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| e.to_string())
+        let id = format!("{}-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos(), SAVE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        // Hex's recovery policy: preserve malformed settings before replacing
+        // them. A failed backup must never destroy the original configuration.
+        if let Ok(original) = fs::read(&path) {
+            if serde_json::from_slice::<Self>(&original).is_err() {
+                let backup = app_dir.join(format!("settings-recovery-{id}-{}.json", std::process::id()));
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(backup).map_err(|e| e.to_string())?;
+                file.write_all(&original).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+            }
+        }
+        let temporary = app_dir.join(format!("settings-write-{id}-{}.tmp", std::process::id()));
+        let result = (|| -> Result<(), String> {
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|e| e.to_string())?;
+            file.write_all(json.as_bytes()).and_then(|_| file.sync_all()).map_err(|e| e.to_string())?;
+            drop(file);
+            fs::rename(&temporary, &path).map_err(|e| e.to_string())
+        })();
+        if result.is_err() { let _ = fs::remove_file(&temporary); }
+        result
+    }
+
+    fn recover_fields(contents: &str) -> Self {
+        if let Ok(settings) = serde_json::from_str(contents) { return settings; }
+        let Ok(serde_json::Value::Object(fields)) = serde_json::from_str(contents) else { return Self::default(); };
+        let serde_json::Value::Object(mut recovered) = serde_json::to_value(Self::default()).unwrap() else { unreachable!() };
+        for (key, value) in fields {
+            let previous = recovered.insert(key.clone(), value);
+            if serde_json::from_value::<Self>(serde_json::Value::Object(recovered.clone())).is_err() {
+                if let Some(value) = previous { recovered.insert(key, value); } else { recovered.remove(&key); }
+            }
+        }
+        serde_json::from_value(serde_json::Value::Object(recovered)).unwrap_or_default()
     }
 
     /// Auto-start on login implies background mode — a login launch that quits on
     /// window close would be pointless. Enabling autostart forces background on;
     /// disabling autostart leaves background as the user set it.
     pub fn normalize_startup(&mut self) {
+        if self.engine == "nemotron" { self.engine = "parakeet".into(); }
+        self.parakeet_model = match self.parakeet_model.as_str() {
+            "v3" | "v3-gguf" => "v3-gguf",
+            _ => "unified-en",
+        }.into();
+        if crate::transcribe_local::current_model_artifact(&self.whisper_model).is_none() {
+            self.whisper_model = "large-v3-turbo-q5_0".into();
+        }
+        self.local_model_catalog_version = 2;
         if self.write_model.trim().is_empty() { self.write_model = self.ai_model.clone(); }
         if self.whisper_acceleration != "cuda" { self.whisper_acceleration = "cpu".into(); }
         self.learn_from_corrections=true;
@@ -218,6 +262,32 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn local_dictation_does_not_require_background_cloud_services() {
+        for engine in ["local", "parakeet", "cohere"] {
+            let mut settings = Settings { engine: engine.into(), ai_enabled: false, ..Settings::default() };
+            assert!(!settings.uses_cloud_during_dictation());
+            settings.ai_enabled = true;
+            assert!(settings.uses_cloud_during_dictation());
+        }
+        assert!(Settings { engine: "cloud".into(), ai_enabled: false, ..Settings::default() }.uses_cloud_during_dictation());
+    }
+    #[test]
+    fn migrated_selection_does_not_accept_an_incomplete_model_download() {
+        let root = std::env::temp_dir().join(format!("typr-model-migration-{}", crate::vocabulary::new_id()));
+        let replacement = root.join(crate::transcribe_parakeet::model_dir_name("v3-gguf"));
+        fs::create_dir_all(&replacement).unwrap();
+        fs::write(replacement.join("model.gguf"), b"GGUF incomplete download").unwrap();
+        let original = Settings { engine: "parakeet".into(), parakeet_model: "v3".into(),
+            local_model_catalog_version: 0, ..Settings::default() };
+        original.save(&root).unwrap();
+        let loaded = Settings::load(&root);
+        assert_eq!(loaded.parakeet_model, "v3-gguf");
+        assert_eq!(loaded.local_model_catalog_version, 2);
+        assert!(!crate::transcribe_parakeet::model_files_present(&replacement));
+        assert_eq!(fs::read(replacement.join("model.gguf")).unwrap(), b"GGUF incomplete download");
+        fs::remove_dir_all(&root).unwrap();
+    }
     #[test]
     fn write_model_migrates_once_and_remains_independent() {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
@@ -321,7 +391,8 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.microphone, "default");
         assert_eq!(settings.engine, "local");
-        assert_eq!(settings.whisper_model, "medium.en-q5_0");
+        assert_eq!(settings.whisper_model, "large-v3-turbo-q5_0");
+        assert_eq!(settings.parakeet_model, "unified-en");
         assert_eq!(settings.groq_api_key, "");
         assert_eq!(settings.recording_mode, "toggle");
         assert_eq!(settings.hotkey, "CmdOrCtrl+Shift+Space");
@@ -392,10 +463,10 @@ mod tests {
 
     /// A config.json written before this phase must still load.
     #[test]
-    fn test_config_without_parakeet_field_defaults_to_v3() {
+    fn test_config_without_parakeet_field_defaults_to_current_english() {
         let json = r#"{"microphone":"default","engine":"local","whisperModel":"small","groqApiKey":"k","recordingMode":"toggle","hotkey":"CmdOrCtrl+Shift+Space"}"#;
         let s: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!(s.parakeet_model, "v3");
+        assert_eq!(s.parakeet_model, "unified-en");
     }
 
     #[test]
@@ -597,22 +668,9 @@ mod tests {
         assert_eq!(s.secondary_profile, "prompt");
     }
 
-    #[test]
-    fn test_nemotron_engine_roundtrips() {
-        let mut s = Settings::default();
-        s.nemotron_model = "v3".to_string();
-        let json = serde_json::to_string(&s).unwrap();
-        let loaded: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(loaded.nemotron_model, "v3");
-        assert!(json.contains("\"nemotronModel\":\"v3\""));
-    }
 
-    #[test]
-    fn test_config_without_nemotron_field_defaults_to_v3_5() {
-        let json = r#"{"microphone":"default","engine":"local","whisperModel":"small","groqApiKey":"","recordingMode":"toggle","hotkey":"CmdOrCtrl+Shift+Space"}"#;
-        let s: Settings = serde_json::from_str(json).unwrap();
-        assert_eq!(s.nemotron_model, "v3_5");
-    }
+
+
 
     #[test]
     fn test_legacy_config_with_input_gain_key_still_loads() {
@@ -623,5 +681,32 @@ mod tests {
         assert_eq!(s.microphone, "default");
         let roundtripped = serde_json::to_string(&s).unwrap();
         assert!(!roundtripped.contains("inputGainDb"));
+    }
+}
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    fn directory() -> PathBuf {
+        std::env::temp_dir().join(format!("typr-settings-recovery-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()))
+    }
+    #[test]
+    fn one_bad_field_preserves_other_settings_and_original_bytes() {
+        let dir = directory(); fs::create_dir_all(&dir).unwrap();
+        let original = r#"{"engine":"cohere","microphone":42,"groqApiKey":"synthetic-test-key"}"#;
+        fs::write(Settings::config_path(&dir), original).unwrap();
+        let repaired = Settings::load(&dir);
+        assert_eq!(repaired.engine, "cohere");
+        assert_eq!(repaired.groq_api_key, "synthetic-test-key");
+        assert_eq!(repaired.microphone, Settings::default().microphone);
+        assert_eq!(fs::read_to_string(Settings::config_path(&dir)).unwrap(), original);
+        repaired.save(&dir).unwrap();
+        let backups: Vec<_> = fs::read_dir(&dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with("settings-recovery-")).collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read_to_string(backups[0].path()).unwrap(), original);
+        assert_eq!(Settings::load(&dir).groq_api_key, "synthetic-test-key");
+        let resolved = dir.canonicalize().unwrap();
+        assert!(resolved.starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        assert!(dir.file_name().unwrap().to_string_lossy().starts_with("typr-settings-recovery-"));
+        let _ = fs::remove_dir_all(resolved);
     }
 }

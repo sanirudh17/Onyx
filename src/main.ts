@@ -1,6 +1,7 @@
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
+import { syncMaterial, waitForMaterial } from "./material";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -18,7 +19,8 @@ interface Settings {
   hotkey: string;
   cloudModel: string;
   parakeetModel: string;
-  nemotronModel: string;
+  localModelCatalogVersion: number;
+  cohereModel: string;
   aiEnabled: boolean;
   aiModel: string;
   writeModel: string;
@@ -86,15 +88,15 @@ const micSelect = document.getElementById("mic-select") as HTMLSelectElement;
 const engineLocal = document.getElementById("engine-local")!;
 const engineCloud = document.getElementById("engine-cloud")!;
 const engineParakeet = document.getElementById("engine-parakeet")!;
-const engineNemotron = document.getElementById("engine-nemotron")!;
+const engineCohere = document.getElementById("engine-cohere")!;
 const parakeetSettings = document.getElementById("parakeet-settings")!;
 const parakeetModelSelect = document.getElementById("parakeet-model-select") as HTMLSelectElement;
 const parakeetDownloadBtn = document.getElementById("parakeet-download-btn") as HTMLButtonElement;
 const parakeetDeleteBtn = document.getElementById("parakeet-delete-btn") as HTMLButtonElement;
-const nemotronSettings = document.getElementById("nemotron-settings")!;
-const nemotronModelSelect = document.getElementById("nemotron-model-select") as HTMLSelectElement;
-const nemotronDownloadBtn = document.getElementById("nemotron-download-btn") as HTMLButtonElement;
-const nemotronDeleteBtn = document.getElementById("nemotron-delete-btn") as HTMLButtonElement;
+const cohereSettings = document.getElementById("cohere-settings")!;
+const cohereModelSelect = document.getElementById("cohere-model-select") as HTMLSelectElement;
+const cohereDownloadBtn = document.getElementById("cohere-download-btn") as HTMLButtonElement;
+const cohereDeleteBtn = document.getElementById("cohere-delete-btn") as HTMLButtonElement;
 const localSettings = document.getElementById("local-settings")!;
 const whisperHardware = document.getElementById("whisper-hardware-settings")!;
 const whisperAcceleration = document.getElementById("whisper-acceleration") as HTMLSelectElement;
@@ -113,20 +115,20 @@ const downloadProgress = document.getElementById("download-progress")!;
 const progressFill = document.getElementById("progress-fill")!;
 const parakeetDownloadProgress = document.getElementById("parakeet-download-progress")!;
 const parakeetProgressFill = document.getElementById("parakeet-progress-fill")!;
-const nemotronDownloadProgress = document.getElementById("nemotron-download-progress")!;
-const nemotronProgressFill = document.getElementById("nemotron-progress-fill")!;
+const cohereDownloadProgress = document.getElementById("cohere-download-progress")!;
+const cohereProgressFill = document.getElementById("cohere-progress-fill")!;
 // Each engine owns its own progress bar (a single shared one jumped position when switching
 // tabs mid-download). A download is in flight only for the engine whose flag is set; the
 // progress event routes to whichever fill is active.
 let whisperDownloading = false;
 let parakeetDownloading = false;
-let nemotronDownloading = false;
+let cohereDownloading = false;
 let activeProgressFill: HTMLElement | null = null;
 const groqKey = document.getElementById("groq-key") as HTMLInputElement;
 // The same key powers two different features on two different tabs: Cloud transcription
 // (Engine) and AI cleanup (AI). It used to live only under the Engine tab's Cloud block,
 // which is hidden unless Cloud is the selected engine — so anyone on Local Whisper,
-// Parakeet or Nemotron could turn AI cleanup on and have nowhere to enter the key it needs. Both inputs
+// Parakeet or Cohere could turn AI cleanup on and have nowhere to enter the key it needs. Both inputs
 // edit one setting and are mirrored on every keystroke.
 const aiGroqKey = document.getElementById("ai-groq-key") as HTMLInputElement;
 const writeGroqKey = document.getElementById("write-groq-key") as HTMLInputElement;
@@ -136,7 +138,7 @@ const engineSetupNote = document.getElementById("engine-setup-note")!;
 // last backend check so the setup note can re-render without re-querying.
 let whisperModelPresent = false;
 let parakeetModelPresent = false;
-let nemotronModelPresent = false;
+let cohereModelPresent = false;
 const cloudModelSettings = document.getElementById("cloud-model-settings")!;
 const modelFast = document.getElementById("model-fast")!;
 const modelAccurate = document.getElementById("model-accurate")!;
@@ -317,7 +319,7 @@ function buildHistoryJson(items: TranscriptionItem[]): string {
 }
 
 function buildHistoryMarkdown(items: TranscriptionItem[]): string {
-  let out = "# Typr History Export\n";
+  let out = "# Onyx History Export\n";
   let lastGroup = "";
   items.forEach(item => {
     const date = new Date(item.timestamp * 1000);
@@ -441,13 +443,13 @@ const maximizeIcon = document.getElementById("maximize-icon")!;
 const restoreIcon = document.getElementById("restore-icon")!;
 
 minimizeBtn.addEventListener("click", () => {
-  appWindow.minimize().catch((err) => console.error("[Typr] minimize failed:", err));
+  appWindow.minimize().catch((err) => console.error("[Onyx] minimize failed:", err));
 });
 
 maximizeBtn.addEventListener("click", () => {
   // Routed through Rust: tao's cached visibility flag is resynced before the toggle,
   // otherwise toggling maximize on a stale flag hides the window entirely (bug #12).
-  invoke("toggle_app_maximize").catch((err) => console.error("[Typr] maximize failed:", err));
+  invoke("toggle_app_maximize").catch((err) => console.error("[Onyx] maximize failed:", err));
 });
 
 let closeInFlight = false;
@@ -456,12 +458,16 @@ closeBtn.addEventListener("click", () => {
   if (closeInFlight) return;
   closeInFlight = true;
   invoke("request_app_close")
-    .catch((err) => console.error("[Typr] close failed:", err))
+    .catch((err) => console.error("[Onyx] close failed:", err))
     .finally(() => setTimeout(() => (closeInFlight = false), 500));
 });
 
+let maximizeStateEpoch = 0;
 async function updateMaximizeIcon() {
+  const epoch = ++maximizeStateEpoch;
   const isMax = await appWindow.isMaximized();
+  if (epoch !== maximizeStateEpoch) return;
+  document.documentElement.dataset.windowState = isMax ? "maximized" : "restored";
   if (isMax) {
     maximizeIcon.classList.add("hidden");
     restoreIcon.classList.remove("hidden");
@@ -483,7 +489,17 @@ let currentSettings: Settings;
 
 async function loadSettings() {
   currentSettings = await invoke<Settings>("get_settings");
-  await loadHistory();
+  // Establish native/document appearance before history, dictionary and device
+  // enumeration can delay startup enough for the native safety valve to show.
+  setTheme(currentSettings.theme || THEME_DEFAULT);
+  try {
+    await loadHistory();
+  } catch (error) {
+    console.error("Initial history load failed", error);
+    statCount.textContent = statWords.textContent = statWpm.textContent = "—";
+    transcriptionFeed.textContent = "Couldn't load your history. Reopen Onyx to try again.";
+    resolveInitialHistoryFrame();
+  }
   await loadDictionary();
   syncLearningSettings();
 
@@ -497,12 +513,11 @@ async function loadSettings() {
   syncCustomSelectDisplay(whisperAcceleration);
   await refreshCudaStatus();
 
-  // Model — select the stored model. All four options (full + English-quantized, small +
-  // medium) are valid selections, so an existing "small"/"medium" choice is kept as-is.
+  // Only current model families are selectable. Migrate obsolete saved choices.
   // Only rescue a truly unknown/blank value so the dropdown never shows empty.
   modelSelect.value = currentSettings.whisperModel;
   if (modelSelect.selectedIndex === -1) {
-    modelSelect.value = "medium.en-q5_0";
+    modelSelect.value = "large-v3-turbo-q5_0";
     // Persist via the full loaded object so we don't clobber the groq key / cloud model
     // that haven't been written to the DOM yet at this point in loadSettings.
     currentSettings.whisperModel = modelSelect.value;
@@ -516,10 +531,10 @@ async function loadSettings() {
 
   // Cloud model
   setCloudModel(currentSettings.cloudModel || "accurate");
-  setParakeetModel(currentSettings.parakeetModel || "v3");
+  setParakeetModel(currentSettings.parakeetModel || "unified-en");
   refreshParakeetDownloadState();
-  setNemotronModel(currentSettings.nemotronModel || "v3_5");
-  refreshNemotronDownloadState();
+  setCohereModel(currentSettings.cohereModel || "03_2026");
+  refreshCohereDownloadState();
 
   // Recording mode
   setRecordingMode(currentSettings.recordingMode);
@@ -532,9 +547,6 @@ async function loadSettings() {
   // Startup & background
   setBackgroundMode(currentSettings.backgroundMode);
   setAutostart(currentSettings.autostart);
-
-  // Appearance — a stale/blank value falls back to the default inside setTheme.
-  setTheme(currentSettings.theme || THEME_DEFAULT);
 
   // AI post-processing
   currentSettings.writeModel ||= currentSettings.aiModel || AI_MODEL_DEFAULT;
@@ -554,6 +566,7 @@ async function loadSettings() {
   await loadAppRules();
   // Discovery never delays startup reveal or dictation.
   void refreshAiModels();
+  await refreshLocalPreparation();
 }
 
 async function populateMics() {
@@ -578,18 +591,18 @@ function setEngine(engine: string) {
       ? "cloud"
       : engine === "parakeet"
       ? "parakeet"
-      : engine === "nemotron"
-      ? "nemotron"
+      : engine === "cohere"
+      ? "cohere"
       : "local";
   currentSettings.engine = e;
   engineLocal.classList.toggle("active", e === "local");
   engineParakeet.classList.toggle("active", e === "parakeet");
-  engineNemotron.classList.toggle("active", e === "nemotron");
+  engineCohere.classList.toggle("active", e === "cohere");
   engineCloud.classList.toggle("active", e === "cloud");
   localSettings.classList.toggle("hidden", e !== "local");
   whisperHardware.classList.toggle("hidden", e !== "local");
   parakeetSettings.classList.toggle("hidden", e !== "parakeet");
-  nemotronSettings.classList.toggle("hidden", e !== "nemotron");
+  cohereSettings.classList.toggle("hidden", e !== "cohere");
   cloudSettings.classList.toggle("hidden", e !== "cloud");
   cloudModelSettings.classList.toggle("hidden", e !== "cloud");
   // A progress bar shows only on its own engine's tab, and only while that engine is
@@ -597,7 +610,7 @@ function setEngine(engine: string) {
   // wrong place, and returning to the tab shows it again at its real progress.
   downloadProgress.classList.toggle("hidden", !(e === "local" && whisperDownloading));
   parakeetDownloadProgress.classList.toggle("hidden", !(e === "parakeet" && parakeetDownloading));
-  nemotronDownloadProgress.classList.toggle("hidden", !(e === "nemotron" && nemotronDownloading));
+  cohereDownloadProgress.classList.toggle("hidden", !(e === "cohere" && cohereDownloading));
   updateEngineSetupNote();
 }
 
@@ -682,7 +695,7 @@ listen<DownloadProgress>("cuda-download-progress", ({ payload }) => {
 });
 
 function setParakeetModel(variant: string) {
-  const v = variant === "v2" ? "v2" : "v3";
+  const v = ["unified-en", "v3-gguf"].includes(variant) ? variant : "unified-en";
   currentSettings.parakeetModel = v;
   parakeetModelSelect.value = v;
   syncCustomSelectDisplay(parakeetModelSelect);
@@ -692,7 +705,7 @@ function setParakeetModel(variant: string) {
 async function refreshParakeetDownloadState() {
   try {
     const present = await invoke<boolean>("check_parakeet_downloaded", {
-      variant: currentSettings.parakeetModel || "v3",
+      variant: currentSettings.parakeetModel || "unified-en",
     });
     parakeetDownloadBtn.textContent = present ? "Re-download" : "Download";
     parakeetDeleteBtn.classList.toggle("hidden", !present);
@@ -704,24 +717,24 @@ async function refreshParakeetDownloadState() {
   updateEngineSetupNote();
 }
 
-function setNemotronModel(variant: string) {
-  const v = variant === "v3" ? "v3" : "v3_5";
-  currentSettings.nemotronModel = v;
-  nemotronModelSelect.value = v;
-  syncCustomSelectDisplay(nemotronModelSelect);
+function setCohereModel(_variant: string) {
+  const v = "03_2026";
+  currentSettings.cohereModel = v;
+  cohereModelSelect.value = v;
+  syncCustomSelectDisplay(cohereModelSelect);
 }
 
-async function refreshNemotronDownloadState() {
+async function refreshCohereDownloadState() {
   try {
-    const present = await invoke<boolean>("check_nemotron_downloaded", {
-      variant: currentSettings.nemotronModel || "v3_5",
+    const present = await invoke<boolean>("check_cohere_downloaded", {
+      variant: currentSettings.cohereModel || "03_2026",
     });
-    nemotronDownloadBtn.textContent = present ? "Re-download" : "Download";
-    nemotronDeleteBtn.classList.toggle("hidden", !present);
-    nemotronModelPresent = present;
+    cohereDownloadBtn.textContent = present ? "Re-download" : "Download";
+    cohereDeleteBtn.classList.toggle("hidden", !present);
+    cohereModelPresent = present;
   } catch {
-    nemotronDownloadBtn.textContent = "Download";
-    nemotronDeleteBtn.classList.add("hidden");
+    cohereDownloadBtn.textContent = "Download";
+    cohereDeleteBtn.classList.add("hidden");
   }
   updateEngineSetupNote();
 }
@@ -736,10 +749,10 @@ function updateEngineSetupNote() {
       "No Whisper model downloaded yet — dictation won't work until you download one. Pick a size above and click Download.";
   } else if (currentSettings.engine === "parakeet" && !parakeetModelPresent) {
     msg =
-      "No Parakeet model downloaded yet — dictation won't work until you download one. Click Download above (about 640 MB).";
-  } else if (currentSettings.engine === "nemotron" && !nemotronModelPresent) {
+      "No Parakeet model downloaded yet — dictation won't work until you download one. Click Download above (about 740 MB).";
+  } else if (currentSettings.engine === "cohere" && !cohereModelPresent) {
     msg =
-      "No Nemotron model downloaded yet — dictation won't work until you download one. Click Download above (about 650 MB).";
+      "No Cohere model downloaded yet — dictation won't work until you download one. Click Download above (about 2.4 GB).";
   } else if (currentSettings.engine === "cloud" && !(currentSettings.groqApiKey || "").trim()) {
     msg =
       "No Groq API key set — cloud transcription won't work until you add one. Get a free key at console.groq.com (Groq, not grok.com).";
@@ -812,14 +825,16 @@ function setTheme(theme: string) {
   try {
     localStorage.setItem("typr-theme", t);
   } catch {}
-  document.documentElement.dataset.theme = resolveTheme(t);
+  const resolved = resolveTheme(t);
+  document.documentElement.dataset.theme = resolved;
+  void syncMaterial(t, resolved === "light");
   themeLight.classList.toggle("active", t === "light");
   themeDark.classList.toggle("active", t === "dark");
   themeSystem.classList.toggle("active", t === "system");
   // The recording overlay is a separate window with its own document, so it
   // cannot see this attribute — push the choice to it instead. A failure here
   // must never break a settings change, hence the swallowed rejection.
-  emit("theme-changed", { theme: t }).catch(() => {});
+  emit("theme-changed", { theme: t, resolved }).catch(() => {});
 }
 
 // Follow the OS while "system" is selected. Registered once — the guard keeps
@@ -827,6 +842,8 @@ function setTheme(theme: string) {
 window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
   if ((currentSettings?.theme || THEME_DEFAULT) === "system") {
     document.documentElement.dataset.theme = e.matches ? "light" : "dark";
+    void syncMaterial("system", e.matches);
+    emit("theme-changed", { theme: "system", resolved: e.matches ? "light" : "dark" }).catch(() => {});
   }
 });
 
@@ -920,6 +937,7 @@ function renderAiCatalogStatus(epoch = aiCatalogStatusEpoch): void {
 
 async function refreshAiModels(forceRefresh = false): Promise<void> {
   if (!currentSettings) return;
+  if (!forceRefresh && !currentSettings.aiEnabled && currentSettings.engine !== "cloud") return;
   const key = currentSettings.groqApiKey.trim();
   if (aiCatalogPending?.key === key) return aiCatalogPending.promise;
   const interval = aiCatalog?.source === "live" && !aiCatalog.warning ? 3_600_000 : 60_000;
@@ -1090,7 +1108,7 @@ parakeetModelSelect.addEventListener("change", () => {
 });
 
 parakeetDownloadBtn.addEventListener("click", async () => {
-  const variant = currentSettings.parakeetModel || "v3";
+  const variant = currentSettings.parakeetModel || "unified-en";
   parakeetDownloadBtn.disabled = true;
   parakeetDownloadBtn.textContent = "Downloading…";
   parakeetDownloading = true;
@@ -1112,37 +1130,37 @@ parakeetDownloadBtn.addEventListener("click", async () => {
   }
 });
 
-engineNemotron.addEventListener("click", () => {
-  setEngine("nemotron");
+engineCohere.addEventListener("click", () => {
+  setEngine("cohere");
   saveSettings();
-  refreshNemotronDownloadState();
+  refreshCohereDownloadState();
 });
 
-nemotronModelSelect.addEventListener("change", () => {
-  setNemotronModel(nemotronModelSelect.value);
+cohereModelSelect.addEventListener("change", () => {
+  setCohereModel(cohereModelSelect.value);
   saveSettings();
-  refreshNemotronDownloadState();
+  refreshCohereDownloadState();
 });
 
-nemotronDownloadBtn.addEventListener("click", async () => {
-  const variant = currentSettings.nemotronModel || "v3_5";
-  nemotronDownloadBtn.disabled = true;
-  nemotronDownloadBtn.textContent = "Downloading…";
-  nemotronDownloading = true;
-  activeProgressFill = nemotronProgressFill;
-  nemotronProgressFill.style.width = "0%";
-  nemotronDownloadProgress.classList.remove("hidden");
+cohereDownloadBtn.addEventListener("click", async () => {
+  const variant = currentSettings.cohereModel || "03_2026";
+  cohereDownloadBtn.disabled = true;
+  cohereDownloadBtn.textContent = "Downloading…";
+  cohereDownloading = true;
+  activeProgressFill = cohereProgressFill;
+  cohereProgressFill.style.width = "0%";
+  cohereDownloadProgress.classList.remove("hidden");
   try {
-    await invoke("download_nemotron_model", { variant });
-    showToast("Nemotron model ready");
+    await invoke("download_cohere_model", { variant });
+    showToast("Cohere model ready");
   } catch (e) {
     showToast(String(e));
   } finally {
-    nemotronDownloading = false;
-    if (activeProgressFill === nemotronProgressFill) activeProgressFill = null;
-    nemotronDownloadProgress.classList.add("hidden");
-    nemotronDownloadBtn.disabled = false;
-    refreshNemotronDownloadState();
+    cohereDownloading = false;
+    if (activeProgressFill === cohereProgressFill) activeProgressFill = null;
+    cohereDownloadProgress.classList.add("hidden");
+    cohereDownloadBtn.disabled = false;
+    refreshCohereDownloadState();
   }
 });
 
@@ -1185,6 +1203,8 @@ downloadBtn.addEventListener("click", async () => {
 
 deleteModelBtn.addEventListener("click", async () => {
   deleteModelBtn.disabled = true;
+  const originalLabel = deleteModelBtn.textContent;
+  deleteModelBtn.textContent = "Removing?";
   try {
     await invoke("delete_whisper_model", { modelSize: modelSelect.value });
     showToast("Whisper model removed from disk");
@@ -1192,13 +1212,16 @@ deleteModelBtn.addEventListener("click", async () => {
     showToast(String(e));
   } finally {
     deleteModelBtn.disabled = false;
+    deleteModelBtn.textContent = originalLabel;
     await checkModelStatus();
   }
 });
 
 parakeetDeleteBtn.addEventListener("click", async () => {
-  const variant = currentSettings.parakeetModel || "v3";
+  const variant = currentSettings.parakeetModel || "unified-en";
   parakeetDeleteBtn.disabled = true;
+  const originalLabel = parakeetDeleteBtn.textContent;
+  parakeetDeleteBtn.textContent = "Removing?";
   try {
     await invoke("delete_parakeet_model", { variant });
     showToast("Parakeet model removed from disk");
@@ -1206,21 +1229,25 @@ parakeetDeleteBtn.addEventListener("click", async () => {
     showToast(String(e));
   } finally {
     parakeetDeleteBtn.disabled = false;
+    parakeetDeleteBtn.textContent = originalLabel;
     await refreshParakeetDownloadState();
   }
 });
 
-nemotronDeleteBtn.addEventListener("click", async () => {
-  const variant = currentSettings.nemotronModel || "v3_5";
-  nemotronDeleteBtn.disabled = true;
+cohereDeleteBtn.addEventListener("click", async () => {
+  const variant = currentSettings.cohereModel || "03_2026";
+  cohereDeleteBtn.disabled = true;
+  const originalLabel = cohereDeleteBtn.textContent;
+  cohereDeleteBtn.textContent = "Removing?";
   try {
-    await invoke("delete_nemotron_model", { variant });
-    showToast("Nemotron model removed from disk");
+    await invoke("delete_cohere_model", { variant });
+    showToast("Cohere model removed from disk");
   } catch (e) {
     showToast(String(e));
   } finally {
-    nemotronDeleteBtn.disabled = false;
-    await refreshNemotronDownloadState();
+    cohereDeleteBtn.disabled = false;
+    cohereDeleteBtn.textContent = originalLabel;
+    await refreshCohereDownloadState();
   }
 });
 
@@ -1251,6 +1278,7 @@ aiOff.addEventListener("click", () => {
 aiOn.addEventListener("click", () => {
   setAiEnabled(true);
   saveSettings();
+  void refreshAiModels();
 });
 
 bgOff.addEventListener("click", () => {
@@ -1488,7 +1516,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
       renderCurrent();
       setStatus(`Hotkey set to ${toDisplay(accepted)}.`);
     } catch (err) {
-      console.error(`[Typr] ${config.setCommand} failed:`, err);
+      console.error(`[Onyx] ${config.setCommand} failed:`, err);
       renderCurrent();
       setStatus(String(err));
       await invoke("resume_hotkeys").catch(() => {});
@@ -1500,7 +1528,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
     try {
       await invoke("resume_hotkeys"); // re-arm the hotkeys we suspended for capture
     } catch (err) {
-      console.error("[Typr] resume_hotkeys failed:", err);
+      console.error("[Onyx] resume_hotkeys failed:", err);
     }
     renderCurrent();
     clearStatus();
@@ -1521,7 +1549,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
     try {
       await invoke("suspend_hotkeys"); // stop the active hotkeys from eating keys
     } catch (err) {
-      console.error("[Typr] suspend_hotkeys failed:", err);
+      console.error("[Onyx] suspend_hotkeys failed:", err);
       config.changeBtn.textContent = "Change";
       renderCurrent();
       setStatus(String(err));
@@ -1681,6 +1709,37 @@ listen<boolean>("write-mode-state", (event) => { writeActive = event.payload; })
 // Label reflecting the true recording state, so the transient mic notice can
 // restore to it instead of blindly resetting to "Ready" mid-recording.
 let recordingLabel = "Ready";
+let localPreparationPending = false;
+let preparationPollPending = false;
+async function refreshLocalPreparation() {
+  if (!currentSettings || preparationPollPending || currentRecordingState !== "Ready") return;
+  preparationPollPending = true;
+  try {
+    const engine = currentSettings.engine;
+    const status = await invoke<{ preparing: boolean; gpuRecovery: boolean; device: { backend: string; name: string; streaming: boolean; gpu: boolean } | null }>("get_local_model_status");
+    const pending = status.preparing;
+    if (engine !== currentSettings.engine || currentRecordingState !== "Ready") return;
+    localPreparationPending = pending;
+    const note = document.getElementById("engine-device-note");
+    if (note) {
+      if (engine === "cloud") note.textContent = "Cloud · Groq";
+      else if (engine === "local") note.textContent = whisperAcceleration.value === "cuda" ? "GPU · NVIDIA selected" : "CPU · Whisper";
+      else if (status.device) {
+        const gpu = status.device.gpu;
+        const name = status.device.name.trim().replace("GeForce ", "").replace(" Laptop GPU", "").replace(" Graphics", "");
+        note.textContent = gpu ? `GPU · ${name}${status.device.streaming ? " · Streaming" : ""}` : status.gpuRecovery ? "CPU · GPU recovery" : "CPU";
+      } else note.textContent = pending ? "Preparing local model…" : "Automatic GPU / CPU";
+    }
+    recordingLabel = pending ? "Preparing model…" : "Ready";
+    statusDot.className = pending ? "transcribing" : "ready";
+    statusIndicator.className = pending ? "transcribing" : "ready";
+    if (micNoticeTimer === undefined) statusText.textContent = recordingLabel;
+  } catch { /* Recording-state events remain authoritative if the bridge reloads. */ }
+  finally { preparationPollPending = false; }
+}
+window.setInterval(() => {
+  if (document.visibilityState === "visible") void refreshLocalPreparation();
+}, 500);
 
 // Brief notice when the active input device changes or falls back
 let micNoticeTimer: number | undefined;
@@ -1714,9 +1773,9 @@ listen<string>("recording-state", (event) => {
     statusIndicator.classList.add("transcribing");
     recordingLabel = writeActive ? "Write Mode: processing edit..." : "Transcribing...";
   } else {
-    statusDot.classList.add("ready");
-    statusIndicator.classList.add("ready");
-    recordingLabel = "Ready";
+    statusDot.classList.add(localPreparationPending ? "transcribing" : "ready");
+    statusIndicator.classList.add(localPreparationPending ? "transcribing" : "ready");
+    recordingLabel = localPreparationPending ? "Preparing model…" : "Ready";
   }
   statusText.textContent = recordingLabel;
 });
@@ -1729,16 +1788,16 @@ listen<DownloadProgress>("download-progress", (event) => {
   const pctStr = `${pct.toFixed(0)}%`;
   if (activeProgressFill) {
     activeProgressFill.style.width = `${pct}%`;
-  } else if (nemotronDownloading) {
-    nemotronProgressFill.style.width = `${pct}%`;
+  } else if (cohereDownloading) {
+    cohereProgressFill.style.width = `${pct}%`;
   } else if (parakeetDownloading) {
     parakeetProgressFill.style.width = `${pct}%`;
   } else if (whisperDownloading) {
     progressFill.style.width = `${pct}%`;
   }
 
-  if (nemotronDownloading && nemotronDownloadBtn.disabled) {
-    nemotronDownloadBtn.textContent = `Downloading… ${pctStr}`;
+  if (cohereDownloading && cohereDownloadBtn.disabled) {
+    cohereDownloadBtn.textContent = `Downloading… ${pctStr}`;
   } else if (parakeetDownloading && parakeetDownloadBtn.disabled) {
     parakeetDownloadBtn.textContent = `Downloading… ${pctStr}`;
   } else if (whisperDownloading && (downloadBtn as HTMLButtonElement).disabled) {
@@ -1750,6 +1809,47 @@ listen<DownloadProgress>("download-progress", (event) => {
 listen("history-updated", () => {
   loadHistory();
 });
+listen("recovery-updated", () => { void loadRecoveryRecordings(); });
+
+async function loadRecoveryRecordings() {
+  const host = document.getElementById("recovery-recordings")!;
+  try {
+    const recordings = await invoke<{ id: string; bytes: number }[]>("get_recovery_recordings");
+    host.replaceChildren();
+    host.classList.toggle("hidden", recordings.length === 0);
+    for (const recording of recordings) {
+      const row = document.createElement("div");
+      row.className = "recovery-recording";
+      const label = document.createElement("span");
+      label.textContent = `Recording saved after a recognition failure · ${(recording.bytes / 1048576).toFixed(1)} MB`;
+      const retry = document.createElement("button");
+      retry.className = "btn-primary";
+      retry.textContent = "Retry";
+      retry.title = "Use your current engine and cleanup settings; save the result to History";
+      const dismiss = document.createElement("button");
+      dismiss.className = "btn-secondary";
+      dismiss.textContent = "Delete recording";
+      retry.onclick = async () => {
+        retry.disabled = dismiss.disabled = true;
+        retry.textContent = "Recovering…";
+        try {
+          await invoke("retry_recording", { id: recording.id });
+          showToast("Recovered transcript saved to History.");
+          await loadHistory();
+        } catch (error) { showToast(`Recording kept. ${String(error)}`, 6000); }
+        finally { await loadRecoveryRecordings(); }
+      };
+      dismiss.onclick = async () => {
+        dismiss.disabled = true;
+        try { await invoke("delete_recovery_recording", { id: recording.id }); }
+        catch (error) { showToast(String(error)); }
+        finally { await loadRecoveryRecordings(); }
+      };
+      row.append(label, retry, dismiss);
+      host.append(row);
+    }
+  } catch (error) { console.warn("Could not list recovery recordings", error); }
+}
 
 // Listen for backend toasts (e.g. transcript integrity check warning)
 listen<string>("show-toast", (event) => {
@@ -1762,6 +1862,8 @@ let visibleHistoryCount = 50;
 let cachedHistory: History | null = null;
 let historyEpoch = 0;
 let historyLoadGeneration = 0;
+let resolveInitialHistoryFrame!: () => void;
+const initialHistoryFrame = new Promise<void>(resolve => { resolveInitialHistoryFrame = resolve; });
 
 
 // Transient toast with a 5s Undo window. onExpire fires if the user does not
@@ -1864,6 +1966,7 @@ function highlightMatches(text: string, query: string): string {
 }
 
 async function loadHistory(forceFetch = true) {
+  if (forceFetch) void loadRecoveryRecordings();
   if (forceFetch || !cachedHistory) {
     const generation = ++historyLoadGeneration;
     const fetched = await invoke<History>("get_history");
@@ -1889,6 +1992,7 @@ async function loadHistory(forceFetch = true) {
     statWords.textContent = "0";
     statWpm.textContent = "0";
     statCount.textContent = "0";
+    resolveInitialHistoryFrame();
     return;
   }
 
@@ -1904,6 +2008,7 @@ async function loadHistory(forceFetch = true) {
     statWords.textContent = "0";
     statWpm.textContent = "0";
     statCount.textContent = "0";
+    resolveInitialHistoryFrame();
     return;
   }
 
@@ -2037,6 +2142,7 @@ async function loadHistory(forceFetch = true) {
   // Standard calculation: (Characters / 5) / (Time in minutes)
   const wpm = totalDuration > 0 ? Math.round((totalChars / 5) / (totalDuration / 60)) : 0;
   statWpm.textContent = wpm.toString();
+  resolveInitialHistoryFrame();
 }
 
 // ── Custom Vocabulary & Text Replacements ───────────────────
@@ -2367,7 +2473,14 @@ function positionCustomPanel(trigger: HTMLElement, panel: HTMLElement) {
   // Default below the trigger
   let top = rect.bottom + gap;
   let left = rect.left;
-  let width = rect.width;
+  const font = getComputedStyle(trigger).font;
+  const measure = document.createElement("canvas").getContext("2d");
+  if (measure) measure.font = font;
+  const labelWidth = Math.max(0, ...Array.from(panel.children, option =>
+    measure?.measureText(option.textContent || "").width || 0));
+  const width = Math.min(vw - 16, Math.max(rect.width, labelWidth + 48));
+  // Measure wrapping at the final width, not at a stale narrow-panel width.
+  panel.style.width = width + "px";
   // Clamp width if it would overflow viewport
   if (left + width > vw - 8) left = Math.max(8, vw - width - 8);
   // Measure the panel's actual needed height. When hidden scrollHeight is 0, so we
@@ -2404,9 +2517,10 @@ function positionCustomPanel(trigger: HTMLElement, panel: HTMLElement) {
   } else {
     panel.style.maxHeight = Math.min(maxH, spaceBelow - gap) + "px";
   }
-  panel.style.left = left + "px";
-  panel.style.top = top + "px";
-  panel.style.width = width + "px";
+  const snap = (value: number) => Math.round(value * devicePixelRatio) / devicePixelRatio;
+  panel.style.left = snap(left) + "px";
+  panel.style.top = snap(top) + "px";
+  panel.style.width = snap(width) + "px";
 }
 
 function syncCustomSelectDisplay(select: HTMLSelectElement) {
@@ -2429,6 +2543,7 @@ function syncCustomSelectDisplay(select: HTMLSelectElement) {
 }
 
 function enhanceSelect(select: HTMLSelectElement) {
+  if (select.hasAttribute("data-static-model")) return;
   if ((select as unknown as { dataset: DOMStringMap }).dataset.customized) return;
   (select as unknown as { dataset: DOMStringMap }).dataset.customized = "true";
   const wrapper = document.createElement("div");
@@ -2588,6 +2703,30 @@ document.addEventListener("keydown", (e) => {
 window.addEventListener("resize", closeAllCustomSelects);
 window.addEventListener("scroll", closeAllCustomSelects, true);
 
+// Give single-line control labels their own measurable text box. This keeps
+// font leading out of flex centering and survives dynamic button text updates.
+const labelButtons = ".btn-primary,.btn-secondary,.btn-danger,.toggle-btn,.preset-btn,.undo-toast-btn";
+function centerButtonLabels(root: ParentNode = document) {
+  const buttons = [...root.querySelectorAll<HTMLButtonElement>(labelButtons)];
+  if (root instanceof HTMLButtonElement && root.matches(labelButtons)) buttons.push(root);
+  for (const button of buttons) {
+    for (const node of [...button.childNodes]) {
+      if (node.nodeType !== Node.TEXT_NODE || !node.textContent?.trim()) continue;
+      const label = document.createElement("span");
+      label.className = "button-label";
+      label.textContent = node.textContent;
+      node.replaceWith(label);
+    }
+  }
+}
+centerButtonLabels();
+new MutationObserver(records => {
+  for (const record of records) {
+    if (record.target instanceof HTMLButtonElement) centerButtonLabels(record.target);
+    for (const node of record.addedNodes) if (node instanceof HTMLElement) centerButtonLabels(node);
+  }
+}).observe(document.body, { childList: true, subtree: true });
+
 // Initialise immediately (script is at end of body) and also on DOM ready for safety
 initCustomSelects();
 if (document.readyState === "loading") {
@@ -2659,7 +2798,7 @@ async function installUpdate(update: Update) {
           break;
         case "Finished":
           updateProgressFill.style.width = "100%";
-          updateStatus.textContent = "Installing… Typr will restart.";
+          updateStatus.textContent = "Installing… Onyx will restart.";
           break;
       }
     });
@@ -2681,7 +2820,7 @@ function showUpdateBanner(version: string) {
   // is looking at it the banner would be a duplicate prompt. This also covers a launch
   // check that lands after the user has already opened the panel.
   if (document.getElementById("section-general")?.classList.contains("active")) return;
-  updateBannerText.textContent = `Typr ${version} is available.`;
+  updateBannerText.textContent = `Onyx ${version} is available.`;
   updateBanner.classList.remove("hidden");
 }
 
@@ -2748,9 +2887,16 @@ getVersion()
   .catch(() => {});
 
 let windowShown = false;
-function revealWindow() {
+async function revealWindow() {
   if (windowShown) return;
   windowShown = true;
+  await initialHistoryFrame;
+  await waitForMaterial();
+  await document.fonts?.ready;
+  await waitForMaterial();
+  // Release only the startup cover, before the two frames used for reveal.
+  // Normal opening, focus and maximize/restore never touch this attribute.
+  document.documentElement.dataset.uiReady = "true";
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
       invoke("show_main_window").catch(() => {});
@@ -2758,7 +2904,8 @@ function revealWindow() {
   });
 }
 
-// Reveal once loadSettings finishes, or at 600ms maximum as a frontend safety fallback
+// Begin the ready-frame reveal after settings, or start waiting at 600ms.
+// The native 1500ms safety valve remains available if frontend setup fails.
 const revealTimer = setTimeout(revealWindow, 600);
 
 // The startup check runs only once settings are in hand — the banner has to know which

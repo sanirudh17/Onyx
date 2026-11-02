@@ -241,7 +241,7 @@ pub fn build_system_prompt(base: &str, tone: &str, format: &str, custom: &str) -
     )
 }
 
-const TRANSCRIPT_FIDELITY_CLAUSE: &str = "\n\nTranscript fidelity takes priority over style: preserve valid words and every complete clause, request, qualifier, and final word. Start by copying the transcript's words in order, then apply only spelling, punctuation, capitalization, layout, minimal grammar, and unambiguous stutter/filler corrections. Do not paraphrase or replace words with synonyms to make a message more professional, concise, or technical. If a correction is uncertain, keep the original. Keep the internal punctuation of short noun phrases: performance tuning and general fixes becomes Performance tuning and general fixes, never Performance, tuning, and general fixes. An unfamiliar modifier is not evidence of a new list item. Preserve natural word spacing; established product spellings are allowed only when that product was actually mentioned.";
+const TRANSCRIPT_FIDELITY_CLAUSE: &str = "\n\nTranscript fidelity takes priority over style: preserve valid words and every complete clause, request, qualifier, and final word. Preserve completed thoughts, then apply spelling, punctuation, capitalization, layout, grammar, and unambiguous stutter/filler corrections. In prose, resolve explicit immediate corrections: a night theme, I meant a light theme becomes a light theme. Remove the superseded local phrase and correction marker, keeping the intended phrase once. Do not remove an earlier complete thought or interpret an ordinary use of I mean as a correction. In prose, remove abandoned grammatical restarts: repeated attempts such as which is which contains become which contains. Keep the completed clause rather than every failed start. Preserve meaningful emphasis, substantive qualifiers, names, numbers and negations; never remove repeated literal command tokens. Do not paraphrase or replace words with synonyms to make a message more professional, concise, or technical. If a correction is uncertain, keep the original. Keep the internal punctuation of short noun phrases: performance tuning and general fixes becomes Performance tuning and general fixes, never Performance, tuning, and general fixes. An unfamiliar modifier is not evidence of a new list item. Preserve natural word spacing; established product spellings are allowed only when that product was actually mentioned.";
 
 const STRUCTURED_CONTEXT_CLAUSE: &str = "\n\nSection assignment rules: include only explicit background facts in Context. A task is not background: instructions to review, compare, keep, or add something belong in Task. Never infer that the user is working on a project or that an image, application, or document exists from an instruction referring to it. When no explicit background is supplied, Context must be Not specified. Output must be Not specified unless an answer format was actually requested. Place each instruction in its appropriate section once; do not duplicate it across Task and Constraints to fill otherwise empty sections. Retain reported failures and negative facts exactly once, including each negation. A report that something does not work without a component must remain that fact; never turn it into a claim or requirement that it works without that component.";
 
@@ -526,6 +526,11 @@ pub fn preserve_raw_layout(source: &str, edited: &str) -> String {
 }
 
 fn accept_cleanup_inner(text: &str, cleaned: &str, system_prompt: &str) -> Result<(String, bool), String> {
+    let restarted;
+    let cleaned = if allows_restart_cleanup(system_prompt) {
+        restarted = repair_spoken_restarts(cleaned);
+        restarted.as_str()
+    } else { cleaned };
     let cleaned = preserve_modifier_punctuation(text, cleaned);
     // Normalize only dictionary spellings proposed by this completion before
     // alignment. Otherwise an unchanged word inside a multiword term becomes
@@ -936,6 +941,9 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
     // Prompt Mode explicitly permits restructuring. Ordinary cleanup and all
     // Auto profiles must pass the same grounding/retention contract.
     let vocabulary_reference = vocabulary_validation_reference(text, cleaned, system_prompt);
+    let vocabulary_reference = if allows_restart_cleanup(system_prompt) {
+        repair_spoken_restarts(&vocabulary_reference)
+    } else { vocabulary_reference };
     if !is_prompt_rewrite(system_prompt)
         && (crate::recorder::check_ai_divergence(&vocabulary_reference, cleaned).2
             || !preserves_wording(&vocabulary_reference, cleaned)) {
@@ -1020,6 +1028,104 @@ fn alias_context_supported(alias: &str, notes: &str, context: &str) -> bool {
 /// alone accepted "taking a shot" -> "attempting" and dropped whole clauses.
 /// This is deliberately conservative: an ambiguous ASR word survives rather
 /// than being replaced by a fluent guess. Prompt Mode has a separate contract.
+fn allows_restart_cleanup(prompt: &str) -> bool {
+    !prompt.starts_with(CONTEXT_TERMINAL)
+        && !prompt.contains("- Formatting: return the cleaned text with no structural changes at all")
+}
+
+/// Collapse bounded grammatical restarts, never substantive clauses. A single
+/// malformed lowercase fragment needs three matching restart anchors; real
+/// words, names, numbers, negations, quoted text and sentence boundaries survive.
+// An explicit correction may replace an immediately preceding noun phrase.
+// Requiring the same head noun and a bounded local span keeps complete clauses,
+// literal/code text, numbers, proper names and negations outside this repair.
+fn repair_explicit_phrase_corrections(text: &str) -> String {
+    static MARKER: OnceLock<regex::Regex> = OnceLock::new();
+    static WORD: OnceLock<regex::Regex> = OnceLock::new();
+    let marker = MARKER.get_or_init(|| regex::Regex::new(r"(?i),?\s+I (?:meant|mean)\s+").unwrap());
+    let word = WORD.get_or_init(|| regex::Regex::new(r"[A-Za-z]+").unwrap());
+    let mut output = text.to_string();
+    for found in marker.find_iter(text).collect::<Vec<_>>().into_iter().rev() {
+        let before = &text[..found.start()];
+        let after = &text[found.end()..];
+        if before.chars().filter(|&c| c == '"' || c == '`').count() % 2 != 0 { continue; }
+        let left: Vec<_> = word.find_iter(before).collect();
+        let right: Vec<_> = word.find_iter(after).take(6).collect();
+        let mut removal = None;
+        for count in 2..=5 {
+            if left.len() < count || right.len() < count { continue; }
+            let old = &left[left.len()-count..];
+            let new = &right[..count];
+            if !old[count-1].as_str().eq_ignore_ascii_case(new[count-1].as_str()) { continue; }
+            if old[..count-1].iter().zip(&new[..count-1]).all(|(a,b)| a.as_str().eq_ignore_ascii_case(b.as_str())) { continue; }
+            if left.get(left.len().saturating_sub(count + 1)).is_some_and(|w| matches!(w.as_str(), "no" | "not" | "without" | "never")) { continue; }
+            let old_phrase = &before[old[0].start()..];
+            let new_phrase = &after[..new[count-1].end()];
+            let safe = |phrase: &str| phrase.chars().all(|c| c.is_ascii_alphabetic() || c == ' ')
+                && negation_signature(phrase).is_empty()
+                && phrase.split_whitespace().all(|w| w.chars().all(|c| c.is_ascii_lowercase()));
+            if !safe(old_phrase) || !safe(new_phrase) { continue; }
+            // Align articles when present; otherwise require two-word adjective+noun.
+            let article = |w: &str| matches!(w, "a" | "an" | "the");
+            if count > 2 && (!article(old[0].as_str()) || !article(new[0].as_str())) { continue; }
+            if article(old[0].as_str()) != article(new[0].as_str()) { continue; }
+            removal = Some(old[0].start());
+        }
+        if let Some(start) = removal { output.replace_range(start..found.end(), ""); }
+    }
+    output
+}
+
+fn repair_spoken_restarts(text: &str) -> String {
+    let corrected = repair_explicit_phrase_corrections(text);
+    let text = corrected.as_str();
+    static WORDS: OnceLock<regex::Regex> = OnceLock::new();
+    static QUOTED: OnceLock<regex::Regex> = OnceLock::new();
+    let re = WORDS.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}_]+(?:'[\p{L}]+)?").unwrap());
+    let words: Vec<_> = re.find_iter(text).collect();
+    let quoted: Vec<_> = QUOTED.get_or_init(|| regex::Regex::new(
+        r#""[^"\r\n]*"|`[^`\r\n]*`|(?:^|[\s(])'[^'\r\n]*'|‘[^’\r\n]*’|“[^”\r\n]*”"#
+    ).unwrap()).find_iter(text).map(|m| m.range()).collect();
+    let mut edits = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let marker = words[i].as_str().to_ascii_lowercase();
+        let prefix = &text[..words[i].start()];
+        if !matches!(marker.as_str(), "which" | "that" | "what" | "who" | "where")
+            || quoted.iter().any(|range| range.contains(&words[i].start()))
+            || prefix.chars().filter(|&c| c == '"').count() % 2 != 0
+            || prefix.chars().filter(|&c| c == '`').count() % 2 != 0 {
+            i += 1; continue;
+        }
+        let mut end = None;
+        for j in i + 1..words.len().min(i + 9) {
+            if !words[j].as_str().eq_ignore_ascii_case(&marker) { continue; }
+            if (i..j).any(|k| !text[words[k].end()..words[k+1].start()].chars()
+                .all(|c| matches!(c, ' ' | '\t' | ','))) { continue; }
+            let anchors = words[i..=j].iter().filter(|w| w.as_str().eq_ignore_ascii_case(&marker)).count();
+            let mut fragments = 0;
+            let safe = words[i+1..j].iter().all(|word| {
+                let lower = word.as_str().to_ascii_lowercase();
+                if matches!(lower.as_str(), "which" | "that" | "what" | "who" | "where" |
+                    "is" | "are" | "was" | "were" | "be" | "it" | "this" | "the" | "a" | "an" | "um" | "uh") { return true; }
+                if anchors >= 3 && (4..=9).contains(&word.as_str().len())
+                    && word.as_str().chars().all(|c| c.is_ascii_lowercase()) && !known_english_word(&lower) {
+                    fragments += 1; return fragments <= 1;
+                }
+                false
+            });
+            if safe { end = Some(j); }
+        }
+        if let Some(j) = end { edits.push((words[i].start(), words[j].start())); i = j; }
+        else { i += 1; }
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0;
+    for (start, end) in edits { output.push_str(&text[cursor..start]); cursor = end; }
+    output.push_str(&text[cursor..]);
+    output
+}
+
 fn fidelity_words(text: &str) -> Vec<String> {
     static WORDS: OnceLock<regex::Regex> = OnceLock::new();
     static WITH_NO: OnceLock<regex::Regex> = OnceLock::new();
@@ -1303,6 +1409,42 @@ where F: FnMut(String, String) -> Fut,
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_local_corrections_keep_the_intended_phrase_once() {
+        let original = "Use a night theme, I meant a light theme with glass.";
+        assert_eq!(repair_spoken_restarts(original), "Use a light theme with glass.");
+        assert!(validate_fidelity(original, "Use a light theme with glass.", CLEANUP_PROMPT).is_ok());
+        for text in ["Use a dark theme. I meant a light theme.",
+            "Keep the Acme theme, I meant the Other theme.",
+            "Use the 2026 theme, I meant the 2027 theme.",
+            "Use no dark theme, I meant a light theme.",
+            "He said \"a dark theme, I meant a light theme\".",
+            "I mean we should keep everything."] {
+            assert_eq!(repair_spoken_restarts(text), text);
+        }
+        assert!(validate_fidelity(original, "Use a light theme with glass.", CONTEXT_TERMINAL).is_err());
+    }
+    #[test]
+    fn prose_restart_cleanup_keeps_completed_clause_and_repairs_unchanged_ai_output() {
+        let source = "These are the backup files, which is comple which is which contains the forms and subforms.";
+        let expected = "These are the backup files, which contains the forms and subforms.";
+        assert_eq!(repair_spoken_restarts(source), expected);
+        assert!(validate_fidelity(source, expected, CLEANUP_PROMPT).is_ok());
+        assert_eq!(accept_cleanup_inner(source, source, CLEANUP_PROMPT).unwrap().0, expected);
+    }
+    #[test]
+    fn restart_cleanup_preserves_real_qualifiers_entities_quotes_and_negations() {
+        for word in ["complete", "Acme", "2026", "not", "no", "without", "GPU"] {
+            let source = format!("The backup which is {word} which is which contains every file.");
+            assert!(validate_fidelity(&source, "The backup which contains every file.", CLEANUP_PROMPT).is_err(), "{word}");
+        }
+        for quoted in ["\"which is which\"", "'which is which'", "`which is which`", "‘which is which’"] {
+            let source = format!("Keep the phrase {quoted} exactly.");
+            assert_eq!(repair_spoken_restarts(&source), source);
+        }
+        assert_eq!(repair_spoken_restarts("Check which is ready. Which contains the file?"), "Check which is ready. Which contains the file?");
+        assert!(!allows_restart_cleanup(CONTEXT_TERMINAL));
+    }
     use super::*;
     #[test]
     fn raw_style_keeps_line_breaks_tabs_and_blank_lines() {

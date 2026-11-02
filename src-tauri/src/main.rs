@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-#[cfg(not(windows))]
 use tauri::image::Image;
 use tauri::{Listener, Manager, State, WebviewUrl, WebviewWindowBuilder};
 use tauri::menu::{Menu, MenuItem};
@@ -32,6 +31,28 @@ use windows_sys::Win32::System::Threading::CreateMutexW;
 /// stays hidden in the tray; the hotkey still works.
 fn launched_hidden() -> bool {
     std::env::args().any(|a| a == "--hidden")
+}
+
+fn apply_window_material(window: &tauri::WebviewWindow, light: bool, follows_system: bool) -> bool {
+    #[cfg(windows)] {
+        let _ = window.set_theme(if follows_system { None } else { Some(if light { tauri::Theme::Light } else { tauri::Theme::Dark }) });
+        let backend = window.hwnd().ok().and_then(|hwnd| typr_lib::window_material::apply(hwnd.0 as _, !light));
+        let bg = if backend.is_some() { tauri::window::Color(0, 0, 0, 0) }
+            else if light { tauri::window::Color(238, 240, 243, 255) }
+            else { tauri::window::Color(9, 9, 11, 255) };
+        let _ = window.set_background_color(Some(bg));
+        return backend.is_some();
+    }
+    #[cfg(not(windows))] { let _ = (window, light, follows_system); false }
+}
+
+/// One resolved appearance request, independent of asynchronous settings saves.
+#[tauri::command]
+fn window_material(window: tauri::WebviewWindow, theme: String, light: bool) -> Result<bool, String> {
+    if window.label() != "main" || !matches!(theme.as_str(), "dark" | "light" | "system") {
+        return Err("Invalid material request".into());
+    }
+    Ok(apply_window_material(&window, light, theme == "system"))
 }
 
 /// Which configured hotkey fired. `Secondary` routes the dictation through the
@@ -75,7 +96,7 @@ fn register_hotkey(
                     return;
                 }
             }
-            println!("[Typr] Hotkey event: {:?} state={:?}", shortcut, event.state);
+            println!("[Onyx] Hotkey event: {:?} state={:?}", shortcut, event.state);
             let _ = tx.try_send(HotkeyEvent { source, state: event.state });
         })
         .map_err(|e| e.to_string())
@@ -86,8 +107,8 @@ fn register_secondary_if_set(app: &tauri::AppHandle, state: &AppState) {
     let secondary = state.settings.lock().unwrap().hotkey_secondary.clone();
     if !secondary.is_empty() {
         match register_hotkey(app, &secondary, HotkeySource::Secondary, &state.hotkey_tx) {
-            Ok(_) => println!("[Typr] Secondary hotkey registered: {}", secondary),
-            Err(e) => eprintln!("[Typr] Secondary hotkey unavailable ({}): {}", secondary, e),
+            Ok(_) => println!("[Onyx] Secondary hotkey registered: {}", secondary),
+            Err(e) => eprintln!("[Onyx] Secondary hotkey unavailable ({}): {}", secondary, e),
         }
     }
     register_write_if_enabled(app, state);
@@ -101,7 +122,7 @@ fn register_write_if_enabled(app: &tauri::AppHandle, state: &AppState) {
         if let Err(e) = register_hotkey(app, key, source, &state.hotkey_tx) {
             use tauri::Emitter;
             let _ = app.emit("show-notification", format!("Write Mode shortcut {key} is unavailable. Change it in Recording settings."));
-            eprintln!("[Typr] Write Mode shortcut unavailable: {e}");
+            eprintln!("[Onyx] Write Mode shortcut unavailable: {e}");
         }
     }
 }
@@ -200,7 +221,7 @@ fn acquire_single_instance() -> Result<SingleInstanceGuard, String> {
         unsafe {
             let _ = CloseHandle(handle);
         }
-        return Err("Another Typr instance is already running".to_string());
+        return Err("Another Onyx instance is already running".to_string());
     }
 
     Ok(SingleInstanceGuard(handle))
@@ -227,8 +248,12 @@ fn try_focus_existing_window() {
         SM_CXSCREEN, SM_CYSCREEN, SW_RESTORE, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
     };
     unsafe {
-        let title: Vec<u16> = "Typr".encode_utf16().chain(std::iter::once(0)).collect();
-        let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        let title: Vec<u16> = "Onyx".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+        if hwnd.is_null() {
+            let legacy: Vec<u16> = "Typr".encode_utf16().chain(std::iter::once(0)).collect();
+            hwnd = FindWindowW(std::ptr::null(), legacy.as_ptr());
+        }
         if hwnd.is_null() {
             return;
         }
@@ -286,8 +311,21 @@ fn resync_visibility(w: &tauri::WebviewWindow) {
     }
 }
 
+/// Match Glint's immediate show/unminimize/focus flow, retaining Onyx centering.
+fn reveal_main_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        resync_visibility(&window);
+        configure_main_transitions(&window);
+        let _ = window.center();
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
 #[tauri::command]
 fn get_overlay_snapshot() -> serde_json::Value { typr_lib::overlay::snapshot() }
+#[tauri::command]
+fn ack_overlay_frame(visible: bool) { typr_lib::overlay::acknowledge_frame(visible); }
 
 /// Shows the main window once the frontend DOM has committed and painted its initial frame.
 /// Keeps the window invisible during cold-start WebView2 initialization to avoid the black/blank flash.
@@ -298,11 +336,8 @@ fn show_main_window(app: tauri::AppHandle) {
     }
     if let Some(w) = app.get_webview_window("main") {
         resync_visibility(&w);
-        if !w.is_visible().unwrap_or(false) {
-            let _ = w.center();
-            let _ = w.unminimize();
-            let _ = w.show();
-            let _ = w.set_focus();
+        if !w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
+            reveal_main_window(&app);
         }
     }
 }
@@ -312,6 +347,10 @@ fn show_main_window(app: tauri::AppHandle) {
 #[tauri::command]
 fn toggle_app_maximize(app: tauri::AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
+        // Keep Glint's stable opening path, but use the native whole-window
+        // animation for maximize/restore, as requested for resizing.
+        #[cfg(windows)]
+        if let Ok(hwnd) = w.hwnd() { set_native_transitions(hwnd.0 as _, false); }
         resync_visibility(&w);
         if w.is_maximized().unwrap_or(false) {
             let _ = w.unmaximize();
@@ -321,11 +360,71 @@ fn toggle_app_maximize(app: tauri::AppHandle) {
     }
 }
 
-/// Disables the Windows DWM open/show transition animation so the frameless window
-/// snaps in cleanly without an OS fade/black-frame animation.
+/// Keep the existing transparent composition surface during native resizing.
+/// The default class brush otherwise clears the newly sized client white before
+/// WebView2 paints it. This handles erase only, never focus/material/show state.
 #[cfg(windows)]
-fn disable_transitions(window: &tauri::WebviewWindow) {
+fn prevent_white_erase(window: &tauri::WebviewWindow) {
+    static HIDDEN_OR_MINIMIZED: AtomicBool = AtomicBool::new(true);
+    type Hwnd = *mut std::ffi::c_void;
+    type Callback = unsafe extern "system" fn(Hwnd, u32, usize, isize, usize, usize) -> isize;
+    #[link(name = "comctl32")]
+    unsafe extern "system" {
+        fn SetWindowSubclass(hwnd: Hwnd, callback: Callback, id: usize, data: usize) -> i32;
+        fn RemoveWindowSubclass(hwnd: Hwnd, callback: Callback, id: usize) -> i32;
+        fn DefSubclassProc(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize) -> isize;
+    }
+    unsafe extern "system" fn procedure(hwnd: Hwnd, message: u32, wparam: usize, lparam: isize, id: usize, _: usize) -> isize {
+        if message == 0x0014 { return 1; } // WM_ERASEBKGND: no white class-brush clear.
+        if message == 0x0086 {
+            // Keep the acrylic's native appearance active while keyboard focus
+            // belongs elsewhere and the app is still on screen. Hidden/iconic
+            // windows must deactivate normally so reopening samples a new scene.
+            let keep_appearance = !HIDDEN_OR_MINIMIZED.load(Ordering::Relaxed)
+                && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(hwnd) } != 0
+                && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } == 0;
+            return unsafe { DefSubclassProc(hwnd, message, if keep_appearance { 1 } else { wparam }, lparam) };
+        } // WM_NCACTIVATE
+        if message == 0x0005 { HIDDEN_OR_MINIMIZED.store(wparam == 2, Ordering::Relaxed); } // WM_SIZE
+        if message == 0x0018 { HIDDEN_OR_MINIMIZED.store(wparam == 0, Ordering::Relaxed); } // WM_SHOWWINDOW
+        if message == 0x0013 || (message == 0x0018 && wparam != 0) {
+            // WM_QUERYOPEN / WM_SHOWWINDOW: reopening a minimized or hidden
+            // app must use Glint's opening path, not resize snapshot animation.
+            set_native_transitions(hwnd, true);
+        }
+        if message == 0x0112 && matches!(wparam & 0xfff0, 0xf020 | 0xf030 | 0xf120) {
+            let command = wparam & 0xfff0;
+            let reopening = command != 0xf020
+                && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } != 0;
+            if command == 0xf020 { HIDDEN_OR_MINIMIZED.store(true, Ordering::Relaxed); }
+            // Restore from maximized = animated resize. Restore from minimized
+            // = stable reopening. Both share SC_RESTORE, so inspect native state.
+            set_native_transitions(hwnd, reopening);
+            #[cfg(debug_assertions)]
+            println!("[Onyx] Native transition command={command:#x} reopening={reopening}");
+        }
+        if message == 0x0082 { unsafe { RemoveWindowSubclass(hwnd, procedure, id); } }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
     if let Ok(hwnd) = window.hwnd() {
+        if unsafe { SetWindowSubclass(hwnd.0 as _, procedure, 0x54595052, 0) } == 0 {
+            eprintln!("[Onyx] Could not install resize erase protection");
+        }
+    }
+}
+#[cfg(not(windows))]
+fn prevent_white_erase(_: &tauri::WebviewWindow) {}
+
+/// Match Glint on opening; native resize commands enable their own animation.
+#[cfg(windows)]
+fn configure_main_transitions(window: &tauri::WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        set_native_transitions(hwnd.0 as _, true);
+    }
+}
+
+#[cfg(windows)]
+fn set_native_transitions(hwnd: *mut std::ffi::c_void, disabled: bool) {
         #[link(name = "dwmapi")]
         extern "system" {
             fn DwmSetWindowAttribute(
@@ -336,20 +435,20 @@ fn disable_transitions(window: &tauri::WebviewWindow) {
             ) -> i32;
         }
         const DWMWA_TRANSITIONS_FORCEDISABLED: u32 = 3;
-        let on: i32 = 1;
+        let on: i32 = disabled as i32;
         unsafe {
-            let _ = DwmSetWindowAttribute(
-                hwnd.0 as *mut std::ffi::c_void,
+            let result = DwmSetWindowAttribute(
+                hwnd,
                 DWMWA_TRANSITIONS_FORCEDISABLED,
                 &on as *const i32 as *const std::ffi::c_void,
                 std::mem::size_of::<i32>() as u32,
             );
+            if result < 0 { eprintln!("[Onyx] Configuring window transitions failed: {result:#x}"); }
         }
-    }
 }
 
 #[cfg(not(windows))]
-fn disable_transitions(_window: &tauri::WebviewWindow) {}
+fn configure_main_transitions(_window: &tauri::WebviewWindow) {}
 
 #[tauri::command]
 fn get_settings(state: State<AppState>) -> Settings {
@@ -398,7 +497,12 @@ async fn save_settings(
     let engine_changed = old_settings.engine != settings.engine;
     let model_changed = old_settings.whisper_model != settings.whisper_model;
     let parakeet_model_changed = old_settings.parakeet_model != settings.parakeet_model;
-    let nemotron_model_changed = old_settings.nemotron_model != settings.nemotron_model;
+    let cohere_model_changed = old_settings.cohere_model != settings.cohere_model;
+    if old_settings.engine == "local" && state.recorder.get_state() == RecordingState::Ready
+        && (old_settings.engine != settings.engine || old_settings.whisper_model != settings.whisper_model
+            || old_settings.whisper_acceleration != settings.whisper_acceleration) {
+        typr_lib::whisper_server::cancel_pending_start();
+    }
     let acceleration_changed = old_settings.whisper_acceleration != settings.whisper_acceleration;
 
     settings.save(&state.app_dir)?;
@@ -406,36 +510,20 @@ async fn save_settings(
     *state.settings.lock().unwrap() = settings.clone();
     state.recorder.learning.set_enabled(settings.learn_from_corrections);
 
-    if old_settings.theme != settings.theme {
-        if let Some(win) = app.get_webview_window("main") {
-            let light = match settings.theme.as_str() {
-                "light" => true,
-                "dark" => false,
-                _ => !matches!(dark_light::detect(), Ok(dark_light::Mode::Dark)),
-            };
-            let bg = if light {
-                tauri::window::Color(0xee, 0xf0, 0xf3, 255)
-            } else {
-                tauri::window::Color(0x09, 0x09, 0x0b, 255)
-            };
-            let _ = win.set_background_color(Some(bg));
-        }
-    }
-
     if mic_changed {
         let recorder = state.recorder.clone();
         let mic = settings.microphone.clone();
         tauri::async_runtime::spawn(async move {
-            println!("[Typr] Re-initializing audio stream in background for new mic: {}", mic);
+            println!("[Onyx] Re-initializing audio stream in background for new mic: {}", mic);
             if let Err(e) = recorder.pre_initialize(&mic) {
-                eprintln!("[Typr] Failed to pre-initialize new mic: {}", e);
+                eprintln!("[Onyx] Failed to pre-initialize new mic: {}", e);
                 return;
             }
             // Warm the newly selected device so its first record captures instantly.
             recorder.begin_warm();
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             recorder.end_warm();
-            println!("[Typr] New mic warm-up complete (mic idle)");
+            println!("[Onyx] New mic warm-up complete (mic idle)");
         });
     }
 
@@ -448,15 +536,33 @@ async fn save_settings(
         // before it can reload an engine the user has already left.
         let current = app_clone.state::<AppState>().settings.lock().unwrap().clone();
         if current.engine != settings_clone.engine || current.whisper_model != settings_clone.whisper_model
-            || current.parakeet_model != settings_clone.parakeet_model || current.nemotron_model != settings_clone.nemotron_model
+            || current.parakeet_model != settings_clone.parakeet_model || current.cohere_model != settings_clone.cohere_model
             || current.whisper_acceleration != settings_clone.whisper_acceleration { return; }
         let recorder = app_clone.state::<AppState>().recorder.clone();
         let next_engine = settings_clone.engine.clone();
-        let _ = tokio::task::spawn_blocking(move || recorder.run_when_idle(|| {
-            if next_engine != "parakeet" { typr_lib::transcribe_parakeet::try_release_model(); }
-            if next_engine != "nemotron" { typr_lib::transcribe_nemotron::try_release_model(); }
+        let keep_gguf_standby = next_engine == "local" && settings_clone.whisper_acceleration != "cuda";
+        let management_app = app_clone.clone();
+        let management_acceleration = settings_clone.whisper_acceleration.clone();
+        let idle = tokio::task::spawn_blocking(move || recorder.run_when_idle(|| {
+            let live = management_app.state::<AppState>().settings.lock().unwrap().clone();
+            if live.engine != next_engine || live.whisper_acceleration != management_acceleration { return Ok(()); }
+            // Both engines share the GGUF cache. Releasing the "other" engine
+            // here also evicted the selected one on every theme/style save.
+            // A different model replaces that cache during its own load.
+            if next_engine != "parakeet" && next_engine != "cohere" {
+                typr_lib::gguf_asr::leave_for_other_engine(keep_gguf_standby);
+            }
             Ok(())
         })).await;
+        // Never stop/reload the inference server underneath an active capture.
+        // The next record-start warms the current selection if this save raced it.
+        if !matches!(idle, Ok(Ok(()))) { return; }
+        // run_when_idle may have waited while a newer settings save arrived.
+        // Recheck before submitting a now-obsolete model preparation.
+        let current = app_clone.state::<AppState>().settings.lock().unwrap().clone();
+        if current.engine != settings_clone.engine || current.whisper_model != settings_clone.whisper_model
+            || current.parakeet_model != settings_clone.parakeet_model || current.cohere_model != settings_clone.cohere_model
+            || current.whisper_acceleration != settings_clone.whisper_acceleration { return; }
         // If we just left the Whisper engine (for Parakeet or Cloud), stop the CUDA server now
         // to free VRAM instead of waiting on the idle reaper. Previously only the Cloud switch
         // did this, so Whisper -> Parakeet kept the dGPU engaged for ~3 minutes.
@@ -465,7 +571,7 @@ async fn save_settings(
             &settings_clone.engine,
         ) {
             println!(
-                "[Typr] Leaving Whisper for '{}': stopping Whisper HTTP server to free VRAM...",
+                "[Onyx] Leaving Whisper for '{}': stopping Whisper HTTP server to free VRAM...",
                 settings_clone.engine
             );
             typr_lib::whisper_server::stop_server().await;
@@ -477,9 +583,9 @@ async fn save_settings(
                 if engine_changed || model_changed || acceleration_changed {
                     let model_path = app_dir_clone
                         .join(transcribe_local::model_filename(&settings_clone.whisper_model));
-                    println!("[Typr] On-demand engine/model change: ensuring Whisper server is running with {:?}", model_path);
+                    println!("[Onyx] On-demand engine/model change: ensuring Whisper server is running with {:?}", model_path);
                     if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-                        eprintln!("[Typr] Failed to start local Whisper HTTP server: {}", e);
+                        eprintln!("[Onyx] Failed to start local Whisper HTTP server: {}", e);
                     }
                 }
             }
@@ -491,24 +597,16 @@ async fn save_settings(
                     // is Parakeet's analogue of the Whisper server pre-start above.
                     let model_dir = app_dir_clone
                         .join(typr_lib::transcribe_parakeet::model_dir_name(&settings_clone.parakeet_model));
-                    println!("[Typr] Engine/model change to Parakeet: prewarming {:?}", model_dir);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = typr_lib::transcribe_parakeet::prewarm(&model_dir) {
-                            eprintln!("[Typr] Parakeet prewarm failed: {}", e);
-                        }
-                    });
+                    println!("[Onyx] Engine/model change to Parakeet: prewarming {:?}", model_dir);
+                    typr_lib::gguf_asr::request_prewarm(&model_dir);
                 }
             }
-            "nemotron" => {
-                if engine_changed || nemotron_model_changed {
+            "cohere" => {
+                if engine_changed || cohere_model_changed {
                     let model_dir = app_dir_clone
-                        .join(typr_lib::transcribe_nemotron::model_dir_name(&settings_clone.nemotron_model));
-                    println!("[Typr] Engine/model change to Nemotron: prewarming {:?}", model_dir);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = typr_lib::transcribe_nemotron::prewarm(&model_dir) {
-                            eprintln!("[Typr] Nemotron prewarm failed: {}", e);
-                        }
-                    });
+                        .join(typr_lib::transcribe_cohere::model_dir_name(&settings_clone.cohere_model));
+                    println!("[Onyx] Engine/model change to Cohere: prewarming {:?}", model_dir);
+                    typr_lib::gguf_asr::request_prewarm(&model_dir);
                 }
             }
             _ => {}
@@ -554,7 +652,7 @@ fn set_secondary_profile(state: State<AppState>, profile: String) -> Result<(), 
     settings.secondary_profile = profile.clone();
     settings.save(&state.app_dir)?;
     *state.settings.lock().unwrap() = settings;
-    println!("[Typr] Secondary profile set to {}", profile);
+    println!("[Onyx] Secondary profile set to {}", profile);
     Ok(())
 }
 
@@ -732,13 +830,33 @@ fn delete_transcription(state: State<AppState>, id: String) -> Result<(), String
 }
 
 #[tauri::command]
+fn get_recovery_recordings(state: State<AppState>) -> Result<Vec<typr_lib::recovery::Recording>, String> {
+    typr_lib::recovery::list(&state.app_dir)
+}
+
+#[tauri::command]
+async fn retry_recording(app: tauri::AppHandle, state: State<'_, AppState>, id: String) -> Result<String, String> {
+    let settings = state.settings.lock().unwrap().clone();
+    state.recorder.retry_recording(&app, &settings, &state.history, &state.dictionary, &state.app_dir, &id).await
+}
+
+#[tauri::command]
+fn delete_recovery_recording(state: State<AppState>, id: String) -> Result<(), String> {
+    state.recorder.run_when_idle(|| typr_lib::recovery::remove(&state.app_dir, &id))
+}
+
+#[tauri::command]
 async fn clear_local_data(app: tauri::AppHandle) -> Result<typr_lib::data_cleanup::ClearDataReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let report = state.recorder.run_when_idle(|| {
             state.recorder.learning.cancel(&app);
             let mut history = state.history.lock().unwrap();
-            typr_lib::data_cleanup::clear_local_data(&state.app_dir, &mut history)
+            let mut report = typr_lib::data_cleanup::clear_local_data(&state.app_dir, &mut history)?;
+            if let Ok(local_dir) = app.path().app_local_data_dir() {
+                typr_lib::data_cleanup::clear_webview_caches(&local_dir, &mut report);
+            }
+            Ok(report)
         })?;
         use tauri::Emitter;
         let _ = app.emit("history-updated", ());
@@ -797,6 +915,29 @@ fn get_recording_state(state: State<AppState>) -> RecordingState {
 }
 
 #[tauri::command]
+fn is_local_model_preparing(state: State<AppState>) -> bool {
+    let settings = state.settings.lock().unwrap().clone();
+    let directory = match settings.engine.as_str() {
+        "parakeet" => state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model)),
+        "cohere" => state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)),
+        _ => return false,
+    };
+    typr_lib::gguf_asr::is_preparing_directory(&directory)
+}
+
+#[tauri::command]
+fn get_local_model_status(state: State<AppState>) -> serde_json::Value {
+    let settings = state.settings.lock().unwrap().clone();
+    let directory = match settings.engine.as_str() {
+        "parakeet" => Some(state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model))),
+        "cohere" => Some(state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model))),
+        _ => None,
+    };
+    let device = directory.as_ref().and_then(|dir| typr_lib::gguf_asr::device_status(&dir.join("model.gguf")));
+    serde_json::json!({"preparing": directory.as_ref().is_some_and(|dir| typr_lib::gguf_asr::is_preparing_directory(dir)), "device": device, "gpuRecovery": typr_lib::gpu_guard::recovered()})
+}
+
+#[tauri::command]
 fn get_amplitude(state: State<AppState>) -> Vec<f32> {
     state.recorder.get_amplitude()
 }
@@ -808,12 +949,14 @@ fn get_frequency_bands(state: State<AppState>) -> Vec<f32> {
 
 #[tauri::command]
 fn check_model_downloaded(state: State<AppState>, model_size: String) -> bool {
+    if transcribe_local::current_model_artifact(&model_size).is_none() { return false; }
     let model_file = transcribe_local::model_filename(&model_size);
     state.app_dir.join(&model_file).exists()
 }
 
 #[tauri::command]
 fn check_parakeet_downloaded(state: State<AppState>, variant: String) -> bool {
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return false; }
     let dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     typr_lib::transcribe_parakeet::model_files_present(&dir)
 }
@@ -831,10 +974,20 @@ async fn download_parakeet_model(
 ) -> Result<(), String> {
     use std::io::Read;
 
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") {
+        return Err("That Parakeet model was retired. Choose Unified English or TDT v3.".into());
+    }
+
     let url = typr_lib::transcribe_parakeet::model_download_url(&variant);
     let target = state
         .app_dir
         .join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
+    if let Some(artifact) = typr_lib::gguf_asr::parakeet_artifact(&variant) {
+        typr_lib::transcribe_parakeet::release_model();
+        downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
+        prewarm_local(&app);
+        return Ok(());
+    }
     let archive = state.app_dir.join("parakeet-download.tar.bz2");
 
     downloader::download_model(app.clone(), &url, &archive).await?;
@@ -872,60 +1025,22 @@ async fn download_parakeet_model(
 }
 
 #[tauri::command]
-fn check_nemotron_downloaded(state: State<AppState>, variant: String) -> bool {
-    let dir = state.app_dir.join(typr_lib::transcribe_nemotron::model_dir_name(&variant));
-    typr_lib::transcribe_nemotron::model_files_present(&dir)
+fn check_cohere_downloaded(state: State<AppState>, variant: String) -> bool {
+    let dir = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
+    typr_lib::transcribe_cohere::model_files_present(&dir)
 }
 
 #[tauri::command]
-async fn download_nemotron_model(
+async fn download_cohere_model(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     variant: String,
 ) -> Result<(), String> {
-    let url = typr_lib::transcribe_nemotron::model_download_url(&variant);
-    let target = state
-        .app_dir
-        .join(typr_lib::transcribe_nemotron::model_dir_name(&variant));
-    std::fs::create_dir_all(&target).map_err(|e| format!("Could not create model dir: {}", e))?;
-
-    if url.ends_with(".tar.bz2") {
-        use std::io::Read;
-        let archive = state.app_dir.join("nemotron-download.tar.bz2");
-        downloader::download_model(app.clone(), &url, &archive).await?;
-        let file = std::fs::File::open(&archive).map_err(|e| format!("Could not open archive: {}", e))?;
-        let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(file));
-        let wanted = ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"];
-        for entry in tar.entries().map_err(|e| format!("Could not read archive: {}", e))? {
-            let mut entry = entry.map_err(|e| format!("Corrupt archive entry: {}", e))?;
-            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
-            let Some(name) = path.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                continue;
-            };
-            if !wanted.contains(&name.as_str()) {
-                continue;
-            }
-            let mut buf = Vec::new();
-            entry.read_to_end(&mut buf).map_err(|e| format!("Could not extract {}: {}", name, e))?;
-            std::fs::write(target.join(&name), buf)
-                .map_err(|e| format!("Could not write {}: {}", name, e))?;
-        }
-        let _ = std::fs::remove_file(&archive);
-    } else {
-        let wanted = ["tokens.txt", "joiner.int8.onnx", "decoder.int8.onnx", "encoder.int8.onnx"];
-        let items: Vec<downloader::MultiFileItem> = wanted
-            .iter()
-            .map(|&name| downloader::MultiFileItem {
-                url: format!("{}/{}", url.trim_end_matches('/'), name),
-                dest: target.join(name),
-            })
-            .collect();
-        downloader::download_multiple_files(app.clone(), &items).await?;
-    }
-
-    if !typr_lib::transcribe_nemotron::model_files_present(&target) {
-        return Err("Download finished but the model files are incomplete.".to_string());
-    }
+    let artifact = typr_lib::transcribe_cohere::artifact();
+    let target = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
+    typr_lib::transcribe_cohere::release_model();
+    downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
+    prewarm_local(&app);
     Ok(())
 }
 
@@ -934,51 +1049,43 @@ async fn delete_whisper_model(
     state: State<'_, AppState>,
     model_size: String,
 ) -> Result<(), String> {
+    if transcribe_local::current_model_artifact(&model_size).is_none() { return Err("Unknown current Whisper model.".into()); }
+    if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
     typr_lib::whisper_server::stop_server().await;
     let model_file = transcribe_local::model_filename(&model_size);
     let dest = state.app_dir.join(&model_file);
-    if dest.exists() {
-        std::fs::remove_file(&dest).map_err(|e| format!("Failed to delete model file: {}", e))?;
-    }
-    Ok(())
+    tokio::task::spawn_blocking(move || {
+        if dest.exists() { std::fs::remove_file(&dest).map_err(|e| format!("Failed to delete model file: {e}"))?; }
+        Ok(())
+    }).await.map_err(|e| format!("Model removal failed: {e}"))?
 }
 
 #[tauri::command]
-fn delete_parakeet_model(
-    state: State<'_, AppState>,
-    variant: String,
+async fn delete_parakeet_model(
+    state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    typr_lib::transcribe_parakeet::release_model();
-    let target = state
-        .app_dir
-        .join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
-    if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {}", e))?;
-    }
-    let archive = state.app_dir.join("parakeet-download.tar.bz2");
-    if archive.exists() {
-        let _ = std::fs::remove_file(archive);
-    }
-    Ok(())
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return Err("Unknown current Parakeet model.".into()); }
+    if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
+    let target = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
+    tokio::task::spawn_blocking(move || {
+        typr_lib::gguf_asr::release_directory(&target);
+        if target.exists() { std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {e}"))?; }
+        Ok(())
+    }).await.map_err(|e| format!("Model removal failed: {e}"))?
 }
 
 #[tauri::command]
-fn delete_nemotron_model(
-    state: State<'_, AppState>,
-    variant: String,
+async fn delete_cohere_model(
+    state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    typr_lib::transcribe_nemotron::release_model();
-    let target = state
-        .app_dir
-        .join(typr_lib::transcribe_nemotron::model_dir_name(&variant));
-    if target.exists() {
-        std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {}", e))?;
-    }
-    let archive = state.app_dir.join("nemotron-download.tar.bz2");
-    if archive.exists() {
-        let _ = std::fs::remove_file(archive);
-    }
-    Ok(())
+    if variant != "03_2026" { return Err("Unknown current Cohere model.".into()); }
+    if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
+    let target = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
+    tokio::task::spawn_blocking(move || {
+        typr_lib::gguf_asr::release_directory(&target);
+        if target.exists() { std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {e}"))?; }
+        Ok(())
+    }).await.map_err(|e| format!("Model removal failed: {e}"))?
 }
 
 #[tauri::command]
@@ -987,10 +1094,16 @@ async fn download_model(
     state: State<'_, AppState>,
     model_size: String,
 ) -> Result<(), String> {
+    if transcribe_local::current_model_artifact(&model_size).is_none() { return Err("Choose a current Whisper model in Engine settings.".into()); }
     let url = transcribe_local::model_download_url(&model_size);
     let model_file = transcribe_local::model_filename(&model_size);
     let dest = state.app_dir.join(&model_file);
-    downloader::download_model(app.clone(), &url, &dest).await?;
+    if let Some(artifact) = transcribe_local::current_model_artifact(&model_size) {
+        typr_lib::whisper_server::stop_server().await;
+        downloader::download_verified_model(app.clone(), &url, &dest, artifact.bytes, artifact.sha256).await?;
+    } else {
+        downloader::download_model(app.clone(), &url, &dest).await?;
+    }
 
     // Proactively warm the server if the just-downloaded model is the one in use,
     // so the first local dictation isn't stalled ~15s by a cold model load.
@@ -1002,9 +1115,9 @@ async fn download_model(
         let app_clone = app.clone();
         let model_path = dest.clone();
         tauri::async_runtime::spawn(async move {
-            println!("[Typr] Warming local Whisper server after download of {:?}", model_path);
+            println!("[Onyx] Warming local Whisper server after download of {:?}", model_path);
             if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-                eprintln!("[Typr] Post-download warm-up failed: {}", e);
+                eprintln!("[Onyx] Post-download warm-up failed: {}", e);
             }
         });
     }
@@ -1044,13 +1157,13 @@ fn prewarm_local(app: &tauri::AppHandle) {
         let settings = state.settings.lock().unwrap();
         (settings.engine.clone(), settings.whisper_model.clone())
     };
-    if engine == "parakeet" {
+    if engine == "parakeet" || engine == "cohere" {
         let state = app.state::<AppState>();
-        let variant = state.settings.lock().unwrap().parakeet_model.clone();
-        let directory = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
-        tauri::async_runtime::spawn_blocking(move || {
-            if let Err(error) = typr_lib::transcribe_parakeet::prewarm(&directory) { eprintln!("[Typr] Parakeet prewarm: {error}"); }
-        });
+        let settings = state.settings.lock().unwrap().clone();
+        let directory = state.app_dir.join(if engine == "cohere" {
+            typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)
+        } else { typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model) });
+        typr_lib::gguf_asr::request_prewarm(&directory);
         return;
     }
     if engine != "local" {
@@ -1074,7 +1187,7 @@ fn prewarm_local(app: &tauri::AppHandle) {
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-            eprintln!("[Typr] Prewarm ensure_running failed: {}", e);
+            eprintln!("[Onyx] Prewarm ensure_running failed: {}", e);
         }
     });
 }
@@ -1119,13 +1232,13 @@ async fn do_toggle_recording(
             prewarm_local(app);
             let settings = state.settings.lock().unwrap().clone();
             let mic = settings.microphone.clone();
-            let nemotron_dir = state
+            let cohere_dir = state
                 .app_dir
-                .join(typr_lib::transcribe_nemotron::model_dir_name(&settings.nemotron_model));
+                .join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
             let parakeet_dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
             state
                 .recorder
-                .start_recording(app, &mic, session_override, &settings.engine, Some(&nemotron_dir), Some(&parakeet_dir))?;
+                .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1155,7 +1268,7 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
     };
     typr_lib::debug_log::log(
         &app_dir,
-        &format!("[Typr] Close requested (background_mode: {})", background),
+        &format!("[Onyx] Close requested (background_mode: {})", background),
     );
     if background {
         // Hide to tray, keep running so the hotkey still works.
@@ -1169,14 +1282,15 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
             let _ = app
                 .notification()
                 .builder()
-                .title("Typr is still running")
+                .title("Onyx is still running")
                 .body("Right-click the tray icon to quit.")
                 .show();
         }
     } else {
-        println!("[Typr] Main window close requested, exiting app");
-        typr_lib::debug_log::log(&app_dir, "[Typr] Exiting app cleanly, stopping whisper server");
+        println!("[Onyx] Main window close requested, exiting app");
+        typr_lib::debug_log::log(&app_dir, "[Onyx] Exiting app cleanly, stopping whisper server");
         typr_lib::whisper_server::stop_server().await;
+        typr_lib::gpu_guard::clear_clean_exit();
         std::process::exit(0);
     }
 }
@@ -1187,17 +1301,34 @@ async fn request_app_close(app: tauri::AppHandle) {
 }
 
 fn main() {
+    // All windows sharing a WebView2 profile must use identical environment
+    // options. Per-pill browser arguments can leave its controller uncreated.
+    // Configure throttling once, before any WebView or worker is initialized.
+    #[cfg(windows)] {
+        // WebView2 documents an early white-clear race when only the controller
+        // property is set. Seed its environment before any controller exists,
+        // including replacement overlay controllers. Keep real acrylic visible.
+        std::env::set_var("WEBVIEW2_DEFAULT_BACKGROUND_COLOR", "00000000");
+        let mut arguments = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").unwrap_or_default();
+        for flag in ["--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows"] {
+            if !arguments.split_whitespace().any(|argument| argument == flag) {
+                if !arguments.is_empty() { arguments.push(' '); }
+                arguments.push_str(flag);
+            }
+        }
+        std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", arguments);
+    }
     let _single_instance = match acquire_single_instance() {
         Ok(guard) => guard,
         Err(message) => {
-            eprintln!("[Typr] {}", message);
+            eprintln!("[Onyx] {}", message);
             #[cfg(windows)]
             try_focus_existing_window();
             return;
         }
     };
 
-    println!("[Typr] Starting process PID {}", std::process::id());
+    println!("[Onyx] Starting process PID {}", std::process::id());
 
     let app_dir = get_app_dir();
     let settings = Settings::load(&app_dir);
@@ -1236,13 +1367,15 @@ fn main() {
             hotkey_tx: hotkey_tx.clone(),
         })
         .invoke_handler(tauri::generate_handler![
+            window_material,
             get_overlay_snapshot,
+            ack_overlay_frame,
             check_parakeet_downloaded,
             download_parakeet_model,
             delete_parakeet_model,
-            check_nemotron_downloaded,
-            download_nemotron_model,
-            delete_nemotron_model,
+            check_cohere_downloaded,
+            download_cohere_model,
+            delete_cohere_model,
             get_settings,
             list_ai_models,
             save_settings,
@@ -1252,6 +1385,8 @@ fn main() {
             download_cuda_runtime,
             delete_cuda_runtime,
             get_recording_state,
+            is_local_model_preparing,
+            get_local_model_status,
             get_amplitude,
             get_frequency_bands,
             check_model_downloaded,
@@ -1268,6 +1403,9 @@ fn main() {
             set_secondary_profile,
             get_history,
             delete_transcription,
+            get_recovery_recordings,
+            retry_recording,
+            delete_recovery_recording,
             clear_local_data,
             update_transcription,
             write_text_file,
@@ -1294,6 +1432,11 @@ fn main() {
             toggle_app_maximize,
         ])
         .setup(move |app| {
+            // Recreate the startup entry under the new product name after upgrade.
+            if app.state::<AppState>().settings.lock().unwrap().autostart {
+                let _ = app.autolaunch().enable();
+            }
+            typr_lib::gpu_guard::initialize(&app.state::<AppState>().app_dir);
             // Keep model availability current even during tray-only use.
             // This worker shares discovery's cache/deduplication with the UI,
             // and never holds settings or recorder locks during a request.
@@ -1302,7 +1445,8 @@ fn main() {
                 loop {
                     let (key, dir) = {
                         let state = catalog_handle.state::<AppState>();
-                        let key = state.settings.lock().unwrap().groq_api_key.clone();
+                        let settings = state.settings.lock().unwrap();
+                        let key = if settings.uses_cloud_during_dictation() { settings.groq_api_key.clone() } else { String::new() };
                         (key, state.app_dir.clone())
                     };
                     if !key.trim().is_empty() {
@@ -1332,11 +1476,8 @@ fn main() {
                 _ => !matches!(dark_light::detect(), Ok(dark_light::Mode::Dark)),
             };
             // Must match style.css --bg per theme exactly.
-            let bg = if light {
-                tauri::window::Color(0xee, 0xf0, 0xf3, 255)
-            } else {
-                tauri::window::Color(0x09, 0x09, 0x0b, 255)
-            };
+            let bg = if light { tauri::window::Color(0xee, 0xf0, 0xf3, 255) }
+                else { tauri::window::Color(0x09, 0x09, 0x0b, 255) };
             // Never interpolate the raw setting: a hand-edited config could break
             // out of the string. Only the three known values pass through.
             let theme_init = match theme_pref.as_str() {
@@ -1346,11 +1487,11 @@ fn main() {
             let init_script =
                 format!(r#"window.__TYPR_BOOT__ = {{ theme: "{}" }};"#, theme_init);
             match WebviewWindowBuilder::new(app, "main", WebviewUrl::default())
-                .title("Typr")
+                .title("Onyx")
                 .inner_size(1160.0, 720.0)
                 .min_inner_size(700.0, 500.0)
                 .decorations(false)
-                .transparent(false)
+                .transparent(cfg!(windows))
                 .resizable(true)
                 .center()
                 .visible(false)
@@ -1359,17 +1500,20 @@ fn main() {
                 .build()
             {
                 Ok(window) => {
-                    #[cfg(not(windows))]
+                    prevent_white_erase(&window);
+
+                    let applied = apply_window_material(&window, light, theme_pref == "system");
+                    let _ = window.eval(if applied { "document.documentElement.dataset.material = 'glass'" } else { "document.documentElement.dataset.material = 'opaque'" });
                     match Image::from_bytes(include_bytes!("../icons/icon.png")) {
                         Ok(icon) => {
                             if let Err(e) = window.set_icon(icon) {
-                                eprintln!("[Typr] Failed to set main window icon: {}", e);
+                                eprintln!("[Onyx] Failed to set main window icon: {}", e);
                             }
                         }
-                        Err(e) => eprintln!("[Typr] Failed to load main window icon: {}", e),
+                        Err(e) => eprintln!("[Onyx] Failed to load main window icon: {}", e),
                     }
 
-                    disable_transitions(&window);
+                    configure_main_transitions(&window);
 
                     // Always launch centered on the current monitor, whether this is a fresh
                     // process or the window is being re-shown from the tray. The builder
@@ -1378,7 +1522,7 @@ fn main() {
                     let _ = window.center();
 
                     if launched_hidden() {
-                        println!("[Typr] Launched hidden (auto-start); main window stays in tray");
+                        println!("[Onyx] Launched hidden (auto-start); main window stays in tray");
                     } else {
                         // The window is created with visible(false) so WebView2 has time to boot,
                         // parse HTML/CSS, run loadSettings(), and paint its initial frame before
@@ -1391,11 +1535,8 @@ fn main() {
                             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
                             if let Some(win) = h.get_webview_window("main") {
                                 if !win.is_visible().unwrap_or(true) {
-                                    println!("[Typr] Safety valve: showing main window after timeout");
-                                    let _ = win.center();
-                                    let _ = win.unminimize();
-                                    let _ = win.show();
-                                    let _ = win.set_focus();
+                                    println!("[Onyx] Safety valve: showing main window after timeout");
+                                    reveal_main_window(&h);
                                 }
                             }
                         });
@@ -1414,7 +1555,10 @@ fn main() {
                             // Heal the moment a window re-gains focus (e.g. it was restored
                             // behind Tauri's back by a second process): re-syncing here means
                             // close/maximize work no matter how the window got re-shown.
-                            tauri::WindowEvent::Focused(true) => {
+                            // DWM owns backdrop resizing and live background updates.
+                            // Reinitializing it after resize/focus causes a second snap.
+                            tauri::WindowEvent::Focused(focused) => {
+                                if !focused { return; }
                                 if let Some(w) = app_handle.get_webview_window("main") {
                                     resync_visibility(&w);
                                 }
@@ -1424,38 +1568,32 @@ fn main() {
                     });
                 }
                 Err(e) => {
-                    eprintln!("[Typr] CRITICAL: main window failed to build ({}). Continuing tray-only.", e);
+                    eprintln!("[Onyx] CRITICAL: main window failed to build ({}). Continuing tray-only.", e);
                 }
             }
 
             // System tray — the only true exit lives here, so it is always created.
-            let show_item = MenuItem::with_id(app, "show", "Show Typr", true, None::<&str>)?;
+            let show_item = MenuItem::with_id(app, "show", "Show Onyx", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
 
             let _tray = TrayIconBuilder::new()
                 .icon(app.default_window_icon().unwrap().clone())
-                .tooltip("Typr")
+                .tooltip("Onyx")
                 .menu(&tray_menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
-                            // Center every time the user re-opens from the tray so the
-                            // window never reappears where it was hidden (top-left drift).
-                            let _ = w.center();
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        reveal_main_window(app);
                     }
                     "quit" => {
-                        println!("[Typr] Quit from tray, exiting app");
+                        println!("[Onyx] Quit from tray, exiting app");
                         let app_dir = app.state::<AppState>().app_dir.clone();
-                        typr_lib::debug_log::log(&app_dir, "[Typr] Quit from tray, exiting app");
+                        typr_lib::debug_log::log(&app_dir, "[Onyx] Quit from tray, exiting app");
                         tauri::async_runtime::block_on(async {
                             typr_lib::whisper_server::stop_server().await;
                         });
+                        typr_lib::gpu_guard::clear_clean_exit();
                         std::process::exit(0);
                     }
                     _ => {}
@@ -1468,25 +1606,22 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        if let Some(w) = app.get_webview_window("main") {
-                            let _ = w.center();
-                            let _ = w.unminimize();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        reveal_main_window(app);
                     }
                 })
                 .build(app)?;
 
-            // Create the overlay window (floating pill, bottom center, always on top)
-            if let Err(e) = typr_lib::overlay::create_overlay_window(app.handle()) {
-                eprintln!("[Typr] Failed to create overlay: {}", e);
-            }
-
+            // Listen before creating the document: a warm WebView can complete
+            // its readiness handshake before the builder returns.
             let handle_for_overlay = app.handle().clone();
             app.listen_any("overlay-ready", move |_event| {
                 typr_lib::overlay::mark_overlay_ready(&handle_for_overlay);
             });
+
+            // Create the overlay window (floating pill, bottom center, always on top)
+            if let Err(e) = typr_lib::overlay::create_overlay_window(app.handle()) {
+                eprintln!("[Onyx] Failed to create overlay: {}", e);
+            }
 
             // Mirror dictation-failure messages to a system notification: the in-app toast
             // renders in the main window, which is hidden while dictating from the tray.
@@ -1498,7 +1633,7 @@ fn main() {
                     let _ = handle_for_notify
                         .notification()
                         .builder()
-                        .title("Typr")
+                        .title("Onyx")
                         .body(msg)
                         .show();
                 }
@@ -1514,9 +1649,9 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 // Clone the Recorder out so we don't hold `State` across the await below.
                 let recorder = handle_for_warmup.state::<AppState>().recorder.clone();
-                println!("[Typr] Pre-initializing audio stream in background for mic: {}", mic);
+                println!("[Onyx] Pre-initializing audio stream in background for mic: {}", mic);
                 if let Err(e) = recorder.pre_initialize(&mic) {
-                    eprintln!("[Typr] Failed to pre-initialize audio stream on startup: {}", e);
+                    eprintln!("[Onyx] Failed to pre-initialize audio stream on startup: {}", e);
                     return;
                 }
                 // One-time device warm-up: pay the cold activation up front so even the
@@ -1524,7 +1659,7 @@ fn main() {
                 recorder.begin_warm();
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
                 recorder.end_warm();
-                println!("[Typr] Audio device warm-up complete (mic idle)");
+                println!("[Onyx] Audio device warm-up complete (mic idle)");
             });
 
             // Pre-initialize the Whisper HTTP Server if running in local mode
@@ -1534,29 +1669,21 @@ fn main() {
                 let settings = state_clone.settings.lock().unwrap().clone();
                 if settings.engine == "local" {
                     let model_path = state_clone.app_dir.join(transcribe_local::model_filename(&settings.whisper_model));
-                    println!("[Typr] Pre-starting local Whisper HTTP server on startup with model {:?}", model_path);
+                    println!("[Onyx] Pre-starting local Whisper HTTP server on startup with model {:?}", model_path);
                     typr_lib::whisper_server::note_activity();
                     if let Err(e) = typr_lib::whisper_server::ensure_running(&handle_for_server, &model_path).await {
-                        eprintln!("[Typr] Failed to pre-start local Whisper HTTP server on startup: {}", e);
+                        eprintln!("[Onyx] Failed to pre-start local Whisper HTTP server on startup: {}", e);
                     }
                 } else if settings.engine == "parakeet" {
                     // Same reasoning as the Whisper pre-start: load the Parakeet model now so the
                     // first dictation isn't stalled ~4-6s by a cold build. Blocking/CPU-bound.
                     let model_dir = state_clone.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
-                    println!("[Typr] Pre-warming Parakeet model on startup: {:?}", model_dir);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = typr_lib::transcribe_parakeet::prewarm(&model_dir) {
-                            eprintln!("[Typr] Failed to pre-warm Parakeet model on startup: {}", e);
-                        }
-                    });
-                } else if settings.engine == "nemotron" {
-                    let model_dir = state_clone.app_dir.join(typr_lib::transcribe_nemotron::model_dir_name(&settings.nemotron_model));
-                    println!("[Typr] Pre-warming Nemotron model on startup: {:?}", model_dir);
-                    tauri::async_runtime::spawn_blocking(move || {
-                        if let Err(e) = typr_lib::transcribe_nemotron::prewarm(&model_dir) {
-                            eprintln!("[Typr] Failed to pre-warm Nemotron model on startup: {}", e);
-                        }
-                    });
+                    println!("[Onyx] Pre-warming Parakeet model on startup: {:?}", model_dir);
+                    typr_lib::gguf_asr::request_prewarm(&model_dir);
+                } else if settings.engine == "cohere" {
+                    let model_dir = state_clone.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
+                    println!("[Onyx] Pre-warming Cohere model on startup: {:?}", model_dir);
+                    typr_lib::gguf_asr::request_prewarm(&model_dir);
                 }
             });
 
@@ -1586,7 +1713,7 @@ fn main() {
                         typr_lib::whisper_server::IDLE_TIMEOUT,
                     ) {
                         println!(
-                            "[Typr] Idle {}s > {}s — spinning down warm Whisper server to save battery",
+                            "[Onyx] Idle {}s > {}s — spinning down warm Whisper server to save battery",
                             idle.as_secs(),
                             typr_lib::whisper_server::IDLE_TIMEOUT.as_secs()
                         );
@@ -1625,34 +1752,35 @@ fn main() {
                         ShortcutState::Pressed => {
                             match mode.as_str() {
                                 "toggle" => {
-                                    println!("[Typr] Toggle mode: calling do_toggle_recording");
+                                    println!("[Onyx] Toggle mode: calling do_toggle_recording");
                                     match do_toggle_recording(&rx_handle, state.inner(), hotkey_event.source).await {
-                                        Ok(result) => println!("[Typr] Toggle result: {}", result),
-                                        Err(e) => eprintln!("[Typr] Toggle error: {}", e),
+                                        Ok(result) => println!("[Onyx] Toggle result: {}", result),
+                                        Err(e) => eprintln!("[Onyx] Toggle error: {}", e),
                                     }
                                 }
                                 "push-to-talk" => {
                                     let current = state.recorder.get_state();
-                                    println!("[Typr] PTT mode, current state: {:?}", current);
+                                    println!("[Onyx] PTT mode, current state: {:?}", current);
                                     if current == RecordingState::Ready {
                                         let session_override = profile_override_for(state.inner(), hotkey_event.source);
                                         prewarm_local(&rx_handle);
                                         let settings = state.settings.lock().unwrap().clone();
                                         let mic = settings.microphone.clone();
-                                        let nemotron_dir = state
+                                        let cohere_dir = state
                                             .app_dir
-                                            .join(typr_lib::transcribe_nemotron::model_dir_name(&settings.nemotron_model));
+                                            .join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
                                         let parakeet_dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
                                         match state.recorder.start_recording(
                                             &rx_handle,
                                             &mic,
                                             session_override,
                                             &settings.engine,
-                                            Some(&nemotron_dir),
+                                            Some(&cohere_dir),
                                             Some(&parakeet_dir),
+                                            state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => println!("[Typr] Recording started"),
-                                            Err(e) => eprintln!("[Typr] Start recording error: {}", e),
+                                            Ok(_) => println!("[Onyx] Recording started"),
+                                            Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }
                                 }
@@ -1671,8 +1799,8 @@ fn main() {
                                         &state.dictionary,
                                         &state.app_dir,
                                     ).await {
-                                        Ok(result) => println!("[Typr] Transcription: {}", result),
-                                        Err(e) => eprintln!("[Typr] Transcription error: {}", e),
+                                        Ok(result) => println!("[Onyx] Transcription: {}", result),
+                                        Err(e) => eprintln!("[Onyx] Transcription error: {}", e),
                                     }
                                 }
                             }
@@ -1683,34 +1811,35 @@ fn main() {
 
             let mut registered_hotkey = None;
             for candidate in hotkey_candidates(&initial_hotkey) {
-                println!("[Typr] Registering global shortcut: {}", candidate);
+                println!("[Onyx] Registering global shortcut: {}", candidate);
                 match register_hotkey(&handle, &candidate, HotkeySource::Primary, &hotkey_tx) {
                     Ok(_) => {
                         registered_hotkey = Some(candidate);
                         break;
                     }
                     Err(e) => {
-                        eprintln!("[Typr] Hotkey unavailable: {}", e);
+                        eprintln!("[Onyx] Hotkey unavailable: {}", e);
                     }
                 }
             }
 
             match registered_hotkey {
                 Some(active_hotkey) => {
-                    println!("[Typr] Global shortcut registered successfully: {}", active_hotkey);
+                    println!("[Onyx] Global shortcut registered successfully: {}", active_hotkey);
                     if active_hotkey != initial_hotkey {
                         let state = app.state::<AppState>();
                         let mut settings = state.settings.lock().unwrap();
                         settings.hotkey = active_hotkey.clone();
                         if let Err(e) = settings.save(&state.app_dir) {
-                            eprintln!("[Typr] Failed to persist fallback hotkey: {}", e);
+                            eprintln!("[Onyx] Failed to persist fallback hotkey: {}", e);
                         } else {
-                            println!("[Typr] Saved fallback hotkey: {}", active_hotkey);
+                            println!("[Onyx] Saved fallback hotkey: {}", active_hotkey);
                         }
                     }
                 }
                 None => {
-                    eprintln!("[Typr] ERROR: No available global shortcut could be registered.");
+                    eprintln!("[Onyx] ERROR: No available global shortcut could be registered.");
+                    typr_lib::gpu_guard::clear_clean_exit();
                     app.handle().exit(1);
                 }
             }

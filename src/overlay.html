@@ -23,11 +23,11 @@
         height: 32px;
         padding: 0 14px;
         border-radius: 16px;
-        background: rgba(18, 18, 22, 0.92);
+        background: rgba(8, 8, 8, 0.86);
         backdrop-filter: blur(16px);
         -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(94, 106, 210, 0.25);
-        box-shadow: 0 8px 32px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        box-shadow: 0 5px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
         transition: opacity 0.2s ease, transform 0.2s ease;
       }
       .pill.recording {
@@ -57,7 +57,7 @@
       }
       .wave-bar {
         width: 2px;
-        background: linear-gradient(to top, #4a5bc7, #7b8aed);
+        background: #7582e9;
         border-radius: 1px;
         transition: none; /* Crucial: remove CSS transition to prevent conflicts with JS requestAnimationFrame! */
       }
@@ -77,7 +77,7 @@
          bright pill with the same accent waveform. */
       html[data-theme="light"] .pill {
         background: rgba(255, 255, 255, 0.92);
-        border-color: rgba(94, 106, 210, 0.35);
+        border-color: rgba(0, 0, 0, 0.12);
         box-shadow: 0 8px 32px rgba(20, 24, 33, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.6);
       }
       @keyframes spin {
@@ -121,20 +121,34 @@
         }
         return "dark";
       }
-      async function applyTheme(theme) {
+      let themePreference = "dark";
+      let themeRevision = 0;
+      function applyTheme(theme, resolved) {
+        themeRevision++;
+        themePreference = ["light", "dark", "system"].includes(theme) ? theme : "dark";
+        document.documentElement.dataset.theme = resolved === "light" || resolved === "dark" ? resolved : resolveTheme(themePreference);
+      }
+      async function initializeTheme() {
+        // Install the listener before reading settings. A newer explicit choice
+        // must win over an in-flight startup read from the other window.
+        await listen("theme-changed", (e) => applyTheme(e.payload && e.payload.theme, e.payload && e.payload.resolved));
+        const revision = themeRevision;
         try {
-          const t = theme || (await invoke("get_settings")).theme || "dark";
-          document.documentElement.dataset.theme = resolveTheme(t);
+          const settings = await invoke("get_settings");
+          if (revision === themeRevision) applyTheme(settings.theme);
         } catch (e) {
           console.error("theme error:", e);
         }
       }
-      listen("theme-changed", (e) => applyTheme(e.payload && e.payload.theme));
-      matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => applyTheme());
-      applyTheme().finally(() => {
-        requestAnimationFrame(() => {
-          emit("overlay-ready");
-        });
+      matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
+        // Native main-window theme changes can also raise this notification.
+        // Never refetch the previous persisted choice while a save is pending.
+        if (themePreference === "system") {
+          document.documentElement.dataset.theme = resolveTheme(themePreference);
+        }
+      });
+      initializeTheme().finally(() => {
+        emit("overlay-ready").catch((error) => console.error("pill readiness:", error));
       });
 
       const pill = document.getElementById("pill");
@@ -194,7 +208,10 @@
         animationId = requestAnimationFrame(renderLoop);
       }
 
+      let frequencyPending = false;
       async function pollFrequency() {
+        if (frequencyPending) return;
+        frequencyPending = true;
         try {
           const bands = await invoke("get_frequency_bands");
 
@@ -244,7 +261,7 @@
           targetLevels = levels;
         } catch (e) {
           console.error("freq error:", e);
-        }
+        } finally { frequencyPending = false; }
       }
 
       let lastPillState = "";
@@ -301,8 +318,18 @@
         if (snapshotPending) return;
         snapshotPending = true;
         try {
-          const snapshot = await invoke("get_overlay_snapshot");
+          const snapshot = await Promise.race([
+            invoke("get_overlay_snapshot"),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("pill state timeout")), 2000))
+          ]);
           window.__setPillState(snapshot.state, snapshot.writeMode);
+          requestAnimationFrame(() => {
+            const style = getComputedStyle(pill);
+            const rect = pill.getBoundingClientRect();
+            const visible = style.display !== "none" && style.visibility !== "hidden"
+              && Number(style.opacity) > 0 && rect.width > 0 && rect.height > 0;
+            invoke("ack_overlay_frame", { visible }).catch(() => {});
+          });
         } catch (error) { console.error("pill state:", error); }
         finally { snapshotPending = false; }
       }

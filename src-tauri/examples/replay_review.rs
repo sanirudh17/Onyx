@@ -2,7 +2,7 @@
 //! Uses production preprocessing and decoders; never records, pastes, or uploads.
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use typr_lib::{audio, cleanup, dictionary::Dictionary, transcribe_nemotron, transcribe_parakeet, vocab_correct};
+use typr_lib::{audio, cleanup, dictionary::Dictionary, transcribe_cohere, transcribe_parakeet, vocab_correct};
 
 struct TemporaryWav(PathBuf);
 
@@ -81,21 +81,21 @@ async fn main() -> Result<(), String> {
         Err(e) => return Err(e.to_string()),
     };
     let mut decoded = 0;
-    for engine in ["nemotron", "parakeet"] {
-        let model = app_dir.join(if engine == "nemotron" {
-            transcribe_nemotron::model_dir_name("v3.5")
+    for engine in ["cohere", "parakeet"] {
+        let model = app_dir.join(if engine == "cohere" {
+            transcribe_cohere::model_dir_name("v3.5")
         } else { transcribe_parakeet::model_dir_name("v3") });
-        let present = if engine == "nemotron" { transcribe_nemotron::model_files_present(&model) }
+        let present = if engine == "cohere" { transcribe_cohere::model_files_present(&model) }
             else { transcribe_parakeet::model_files_present(&model) };
         if !present {
             println!("REPLAY SKIPPED {engine}: model is not installed");
             continue;
         }
-        if engine == "nemotron" { transcribe_nemotron::prewarm(&model)?; }
+        if engine == "cohere" { transcribe_cohere::prewarm(&model)?; }
         else { transcribe_parakeet::prewarm(&model)?; }
         let started = Instant::now();
-        let raw = if engine == "nemotron" {
-            transcribe_nemotron::transcribe_nemotron(&model, &prepared.0).await?
+        let raw = if engine == "cohere" {
+            transcribe_cohere::transcribe_cohere(&model, &prepared.0).await?
         } else { transcribe_parakeet::transcribe_parakeet(&model, &prepared.0).await? };
         let decode_ms = started.elapsed().as_millis();
         let corrected = vocab_correct::correct_vocabulary(&raw, &dict.vocabulary_hints);
@@ -105,7 +105,7 @@ async fn main() -> Result<(), String> {
             "engine": engine, "path": "batch", "decode_ms": decode_ms,
             "raw": raw, "ai_off": cleanup::cleanup_text(&corrected),
         }));
-        if engine == "nemotron" { transcribe_nemotron::release_model(); }
+        if engine == "cohere" { transcribe_cohere::release_model(); }
         else { transcribe_parakeet::release_model(); }
         decoded += 1;
     }

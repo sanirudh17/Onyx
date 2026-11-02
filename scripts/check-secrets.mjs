@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +9,7 @@ const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--
 }).split('\0').filter(Boolean);
 let failures = 0;
 for (const file of new Set(files)) {
+  if (!existsSync(path.join(root, file))) continue; // tracked deletions have no worktree bytes to scan
   if (/\.(?:key|dpapi|pfx|p12)$/.test(file) || /(?:^|\/)\.env(?:\.|$)/.test(file)) {
     console.error(`Private credential file: ${file}`);
     failures++;

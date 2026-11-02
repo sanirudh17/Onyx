@@ -1,0 +1,6 @@
+{
+  "identifier": "overlay",
+  "description": "Recording pill readiness and theme events",
+  "windows": ["overlay"],
+  "permissions": ["core:event:default"]
+}

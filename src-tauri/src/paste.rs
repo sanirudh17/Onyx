@@ -17,7 +17,7 @@ pub fn paste_text(text: &str) -> Result<(), String> {
         return Err(format!("Failed to set clipboard: {}", err));
     }
 
-    // Delay to ensure clipboard is fully propagated on Windows/macOS before pasting (50ms)
+    #[cfg(not(target_os = "windows"))]
     std::thread::sleep(std::time::Duration::from_millis(50));
 
     // Simulate Cmd+V via osascript (works from any thread, unlike enigo which
@@ -32,23 +32,27 @@ pub fn paste_text(text: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        use enigo::{Enigo, Keyboard, Settings, Key, Direction};
-        let mut enigo = Enigo::new(&Settings::default()).map_err(|e| e.to_string())?;
-        
-        // Press Control
-        enigo.key(Key::Control, Direction::Press).map_err(|e| e.to_string())?;
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        
-        // Press V
-        enigo.key(Key::V, Direction::Press).map_err(|e| e.to_string())?;
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        
-        // Release V
-        enigo.key(Key::V, Direction::Release).map_err(|e| e.to_string())?;
-        std::thread::sleep(std::time::Duration::from_millis(15));
-        
-        // Release Control
-        enigo.key(Key::Control, Direction::Release).map_err(|e| e.to_string())?;
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        let start=std::time::Instant::now();
+        while unsafe { [VK_SHIFT,VK_MENU,VK_LWIN,VK_RWIN].iter().any(|key|GetAsyncKeyState(key.0 as i32)<0) } {
+            if start.elapsed()>std::time::Duration::from_millis(300) {
+                return Err("Release the shortcut modifiers. Your text is saved in History.".into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let owns_control=unsafe {GetAsyncKeyState(VK_CONTROL.0 as i32)>=0};
+        let key=|virtual_key,up| INPUT {r#type:INPUT_KEYBOARD,Anonymous:INPUT_0 {ki:KEYBDINPUT {
+            wVk:virtual_key,dwFlags:if up {KEYEVENTF_KEYUP} else {KEYBD_EVENT_FLAGS(0)},..Default::default()
+        }}};
+        let mut inputs=Vec::with_capacity(4);
+        if owns_control { inputs.push(key(VK_CONTROL,false)); }
+        inputs.push(key(VIRTUAL_KEY(0x56),false)); inputs.push(key(VIRTUAL_KEY(0x56),true));
+        if owns_control { inputs.push(key(VK_CONTROL,true)); }
+        let sent=unsafe {SendInput(&inputs,std::mem::size_of::<INPUT>() as i32)};
+        if sent as usize!=inputs.len() {
+            if owns_control { unsafe { let _=SendInput(&[key(VK_CONTROL,true)],std::mem::size_of::<INPUT>() as i32); } }
+            return Err("Windows blocked paste into this app. Copy the saved transcript from History.".into());
+        }
     }
 
     Ok(())

@@ -24,6 +24,9 @@ use std::sync::Mutex;
 /// will never exist.
 pub fn model_dir_name(variant: &str) -> &'static str {
     match variant {
+        "unified-en" => "parakeet-unified-en-0.6b-gguf",
+        "v3-gguf" => "parakeet-tdt-0.6b-v3-gguf",
+        "v2-gguf" => "parakeet-tdt-0.6b-v2-gguf",
         "v2" => "parakeet-tdt-0.6b-v2-int8",
         _ => "parakeet-tdt-0.6b-v3-int8",
     }
@@ -31,6 +34,7 @@ pub fn model_dir_name(variant: &str) -> &'static str {
 
 /// Release archive for a variant, from the sherpa-onnx model zoo.
 pub fn model_download_url(variant: &str) -> String {
+    if let Some(artifact) = crate::gguf_asr::parakeet_artifact(variant) { return artifact.url(); }
     format!(
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-{}.tar.bz2",
         model_dir_name(variant)
@@ -40,6 +44,9 @@ pub fn model_download_url(variant: &str) -> String {
 /// The four files a sherpa-onnx offline transducer needs. Checked up front so a missing
 /// download surfaces as a clear error instead of a failure deep inside the C API.
 pub fn model_files_present(model_dir: &Path) -> bool {
+    if is_gguf(model_dir) {
+        return model_dir.join("model.gguf").metadata().is_ok_and(|m| m.is_file() && m.len() == gguf_artifact(model_dir).unwrap().bytes);
+    }
     ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
         .iter()
         .all(|f| model_dir.join(f).is_file())
@@ -51,6 +58,12 @@ pub fn model_files_present(model_dir: &Path) -> bool {
 /// the previous model. `sherpa_onnx::OfflineRecognizer` owns C resources and is not `Sync`,
 /// so access is serialized — transcriptions are sequential anyway, one per dictation.
 static RECOGNIZER: Mutex<Option<(PathBuf, sherpa_onnx::OfflineRecognizer)>> = Mutex::new(None);
+
+fn gguf_artifact(directory: &Path) -> Option<crate::gguf_asr::Artifact> {
+    ["unified-en", "v3-gguf", "v2-gguf"].into_iter().find(|v| directory.file_name().is_some_and(|name| name == model_dir_name(v)))
+        .and_then(crate::gguf_asr::parakeet_artifact)
+}
+fn is_gguf(directory: &Path) -> bool { gguf_artifact(directory).is_some() }
 
 fn cpu_threads(available: usize) -> usize {
     // On the six-core reference machine, six threads shortened the 20-second
@@ -136,9 +149,23 @@ fn decode_chunk(recognizer: &sherpa_onnx::OfflineRecognizer, audio: &[f32],
     let stream = recognizer.create_stream();
     stream.accept_waveform(16_000, audio);
     recognizer.decode(&stream);
-    let result = stream.get_result().ok_or("Parakeet returned no chunk result; refusing partial text")?;
+    let mut result = stream.get_result().ok_or("Parakeet returned no chunk result; refusing partial text")?;
     if result.text.trim().is_empty() && !crate::audio::is_silent_capture(audio, 16_000, 1.0) {
-        return Err("Parakeet returned empty text for audible audio; refusing partial transcription".into());
+        // Audible room noise is not necessarily speech. ASR and neural VAD
+        // agreeing on an empty chunk must not discard other completed chunks.
+        if matches!(crate::speech_detection::contains_speech(audio,16_000),Ok(false)) {
+            return Ok(audio_chunker::TimedChunkText {text:String::new(),words:Some(Vec::new()),overlaps_previous});
+        }
+        // Retry only this failed chunk at the shared capture level. Some int8
+        // inputs tolerate 0.08 better than the decoder's usual 0.20 target.
+        let retry=recognizer.create_stream();
+        let quieter: Vec<f32>=audio.iter().map(|s|s*0.4).collect();
+        retry.accept_waveform(16_000,&quieter);
+        recognizer.decode(&retry);
+        result=retry.get_result().ok_or("Parakeet returned no recovery result")?;
+        if result.text.trim().is_empty() {
+            return Err("Parakeet could not recognize a speech chunk. The recording needs recovery.".into());
+        }
     }
     let mut words = timed_words(&result, 0.0);
     let mut text = result.text.trim().to_string();
@@ -282,11 +309,20 @@ pub fn start_live_session(model_dir: &Path,
 
 /// Drop the cached recognizer. Record-start prewarming hides most reload time.
 pub fn release_model() {
+    crate::gguf_asr::release();
     if let Ok(mut guard) = RECOGNIZER.lock() {
         *guard = None;
     }
 }
 pub fn try_release_model() {
+    crate::gguf_asr::try_release();
+    try_release_legacy();
+}
+pub fn try_release_active_model() {
+    crate::gguf_asr::try_release_active();
+    try_release_legacy();
+}
+fn try_release_legacy() {
     if let Ok(mut guard) = RECOGNIZER.try_lock() { if guard.take().is_some() { println!("[Typr] Released idle Parakeet model"); } }
 }
 
@@ -298,6 +334,7 @@ pub fn try_release_model() {
 /// blocking task, never on an async worker.
 pub fn prewarm(model_dir: &Path) -> Result<(), String> {
     crate::model_cache::note_activity();
+    if is_gguf(model_dir) { return crate::gguf_asr::prewarm(model_dir); }
     if !model_files_present(model_dir) {
         return Err(format!(
             "Parakeet model not found in {}. Download it from the Engine tab.",
@@ -325,6 +362,7 @@ pub async fn transcribe_parakeet(
     model_dir: &PathBuf,
     audio_path: &PathBuf,
 ) -> Result<String, String> {
+    if is_gguf(model_dir) { return crate::gguf_asr::transcribe(model_dir, audio_path).await; }
     if !model_files_present(model_dir) {
         return Err(format!(
             "Parakeet model not found in {}. Download it from the Engine tab.",
@@ -383,6 +421,14 @@ pub async fn transcribe_parakeet(
     })
     .await
     .map_err(|e| format!("Parakeet task panicked: {}", e))?
+}
+
+pub async fn transcribe_with_vocabulary(model_dir: &PathBuf, audio_path: &PathBuf,
+    terms: &[String],
+) -> Result<String, String> {
+    if is_gguf(model_dir) {
+        crate::gguf_asr::transcribe_with_vocabulary(model_dir, audio_path, terms).await
+    } else { transcribe_parakeet(model_dir, audio_path).await }
 }
 
 #[cfg(test)]
@@ -548,6 +594,8 @@ mod tests {
 
     #[test]
     fn test_model_dir_name_maps_variants() {
+        assert_eq!(model_dir_name("unified-en"), "parakeet-unified-en-0.6b-gguf");
+        assert_eq!(model_dir_name("v3-gguf"), "parakeet-tdt-0.6b-v3-gguf");
         assert_eq!(model_dir_name("v3"), "parakeet-tdt-0.6b-v3-int8");
         assert_eq!(model_dir_name("v2"), "parakeet-tdt-0.6b-v2-int8");
         // Unknown or empty falls back to the default variant, so a stale setting can never
@@ -558,6 +606,8 @@ mod tests {
 
     #[test]
     fn test_model_download_url_per_variant() {
+        assert!(model_download_url("unified-en").ends_with("parakeet-unified-en-0.6b-Q8_0.gguf"));
+        assert!(model_download_url("v3-gguf").contains("/resolve/85ac09ea12fc4b1112fa76810059364bc6adc9de/"));
         assert!(model_download_url("v3").ends_with("parakeet-tdt-0.6b-v3-int8.tar.bz2"));
         assert!(model_download_url("v2").ends_with("parakeet-tdt-0.6b-v2-int8.tar.bz2"));
         assert!(model_download_url("v3").starts_with("https://"));

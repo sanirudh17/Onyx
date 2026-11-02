@@ -101,6 +101,9 @@ unsafe impl Sync for SendStream {}
 
 pub struct AudioRecorder {
     samples: Arc<Mutex<Vec<f32>>>,
+    // Stop-time speech validation and WAV preparation use the same resampling.
+    // Retain only until capture cleanup; never alter the raw streaming buffer.
+    stopped_pcm: Mutex<Option<Vec<f32>>>,
     stream: Option<SendStream>,
     // The mic setting (e.g. "default" or a device name) the current stream was built for.
     // Reuse keys on this so the hot path skips device enumeration entirely.
@@ -155,6 +158,7 @@ impl AudioRecorder {
         
         Self {
             samples: Arc::new(Mutex::new(Vec::new())),
+            stopped_pcm: Mutex::new(None),
             stream: None,
             active_setting: None,
             active_resolved_name: None,
@@ -211,8 +215,14 @@ impl AudioRecorder {
         (slice, aligned_len, self.source_sample_rate, self.source_channels)
     }
 
+    pub fn raw_sample_count(&self) -> usize {
+        let count = self.samples.lock().unwrap().len();
+        count - count % self.source_channels.max(1) as usize
+    }
+
     /// Release the raw capture buffer. Called by the recorder after the engine is done with it.
     pub fn clear_samples(&self) {
+        self.stopped_pcm.lock().unwrap().take();
         let mut samples = self.samples.lock().unwrap();
         samples.clear();
         // A long dictation must not retain its peak allocation for the entire
@@ -440,6 +450,7 @@ impl AudioRecorder {
 
     /// Settle the warmed stream back to idle (paused) and drop any warm-up samples.
     pub fn device_pause_idle(&self) {
+        self.stopped_pcm.lock().unwrap().take();
         if let Some(ref s) = self.stream {
             let _ = s.0.pause();
         }
@@ -447,6 +458,7 @@ impl AudioRecorder {
     }
 
     pub fn start(&mut self, mic_name: &str) -> Result<MicStartInfo, String> {
+        self.stopped_pcm.lock().unwrap().take();
         // Reuse the warm stream (fast, no enumeration) or rebuild if the mic changed.
         let info = self.ensure_initialized(mic_name)?;
 
@@ -480,6 +492,7 @@ impl AudioRecorder {
     /// Stop and validate without preparing a second copy of audio that a live
     /// recognizer has already consumed. Keep raw samples for its final drain.
     pub fn stop_capture(&mut self) -> Result<f32, String> {
+        self.stopped_pcm.lock().unwrap().take();
         // Pause the stream (mic off between records); the device stays activated so the
         // next start() is a fast play with no dropped audio.
         if let Some(ref s) = self.stream {
@@ -506,7 +519,8 @@ impl AudioRecorder {
         let gain_factor = 10f32.powf(FIXED_INPUT_GAIN_DB / 20.0);
         // Samples are interleaved: a 20 ms frame includes all device channels.
         let mono = downmix_to_mono(&samples, self.source_channels);
-        let no_speech = match crate::speech_detection::contains_speech(&mono, self.source_sample_rate) {
+        let pcm = resample(&mono, self.source_sample_rate, 16_000);
+        let no_speech = match crate::speech_detection::contains_speech(&pcm, 16_000) {
             Ok(found) => !found,
             Err(error) => {
                 eprintln!("[Typr] Speech detection unavailable; using signal gate: {error}");
@@ -516,6 +530,7 @@ impl AudioRecorder {
         if no_speech {
             return Err("Audio was silent".to_string());
         }
+        *self.stopped_pcm.lock().unwrap() = Some(pcm);
 
         println!("[Typr] Captured {} raw samples", samples.len());
         Ok(duration_secs)
@@ -533,9 +548,8 @@ impl AudioRecorder {
             return Err("No audio captured".to_string());
         }
 
-        let mono = downmix_to_mono(&samples, self.source_channels);
-
-        let mut resampled = resample(&mono, self.source_sample_rate, 16000);
+        let mut resampled = self.stopped_pcm.lock().unwrap().as_ref().cloned()
+            .unwrap_or_else(|| resample(&downmix_to_mono(&samples, self.source_channels), self.source_sample_rate, 16_000));
         let diagnostics = process_speech_audio_chain(&mut resampled, 16000, FIXED_INPUT_GAIN_DB);
         // Measured BEFORE the padding below: how loud is the last 150 ms of what was actually
         // captured, relative to the clip's speech level? ~1.0x = the capture ended mid-speech
@@ -577,14 +591,20 @@ impl AudioRecorder {
         };
 
         let mut writer = WavWriter::create(output_path, spec).map_err(|e| e.to_string())?;
-        for &sample in resampled.iter() {
-            let amplitude = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-            writer.write_sample(amplitude).map_err(|e| e.to_string())?;
+        // Hound's PCM16 batch writer avoids millions of tiny buffered writes
+        // on long dictations. Bound scratch space to one second of audio.
+        for block in resampled.chunks(16_000) {
+            let mut pcm_writer = writer.get_i16_writer(block.len() as u32);
+            for &sample in block {
+                let amplitude = (sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+                pcm_writer.write_sample(amplitude);
+            }
+            pcm_writer.flush().map_err(|e| e.to_string())?;
         }
         writer.finalize().map_err(|e| e.to_string())?;
 
         drop(samples);
-        // NOTE: the raw sample buffer is intentionally NOT cleared here. The Nemotron live
+        // NOTE: the raw sample buffer is intentionally NOT cleared here. A live
         // session drains its final unread samples from this buffer in `finish()`, which runs
         // AFTER this method; clearing here turned that drain into a silent no-op and dropped
         // up to one 150 ms poll interval of audio. `start()` clears the buffer at the beginning
@@ -1293,6 +1313,45 @@ impl StreamingResampler {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stopped_pcm_reuse_preserves_wav_and_raw_audio_and_expires() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/test_clips/clip1_5s.wav");
+        let (speech, rate) = crate::audio_chunker::read_wav_samples(&path).unwrap();
+        let mut recorder = AudioRecorder::new();
+        recorder.source_sample_rate = rate;
+        recorder.samples.lock().unwrap().extend_from_slice(&speech);
+        recorder.stop_capture().unwrap();
+        assert_eq!(*recorder.samples.lock().unwrap(), speech);
+        assert_eq!(recorder.stopped_pcm.lock().unwrap().as_ref().unwrap(), &resample(&speech, rate, 16_000));
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let cached = std::env::temp_dir().join(format!("typr-pcm-{}-{nonce}-cached.wav", std::process::id()));
+        let reference = std::env::temp_dir().join(format!("typr-pcm-{}-{nonce}-reference.wav", std::process::id()));
+        recorder.save_capture(&cached, None).unwrap();
+        recorder.stopped_pcm.lock().unwrap().take();
+        recorder.save_capture(&reference, None).unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), std::fs::read(&reference).unwrap());
+        // Compare with the previous per-sample writer, not only the cached path.
+        let mut pcm = resample(&speech, rate, 16_000);
+        process_speech_audio_chain(&mut pcm, 16_000, FIXED_INPUT_GAIN_DB);
+        pcm.resize(pcm.len() + 6400, 0.0);
+        let mut legacy_bytes = std::io::Cursor::new(Vec::new());
+        let mut legacy = WavWriter::new(&mut legacy_bytes, WavSpec {
+            channels: 1, sample_rate: 16_000, bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        }).unwrap();
+        for sample in pcm { legacy.write_sample((sample.clamp(-1.0,1.0) * i16::MAX as f32) as i16).unwrap(); }
+        legacy.finalize().unwrap();
+        assert_eq!(std::fs::read(&cached).unwrap(), legacy_bytes.into_inner());
+        std::fs::remove_file(cached).unwrap();
+        std::fs::remove_file(reference).unwrap();
+        recorder.stop_capture().unwrap();
+        recorder.clear_samples();
+        assert!(recorder.stopped_pcm.lock().unwrap().is_none());
+        recorder.samples.lock().unwrap().resize(rate as usize, 0.0);
+        assert!(recorder.stop_capture().is_err());
+        assert!(recorder.stopped_pcm.lock().unwrap().is_none());
+    }
+
     #[test]
     fn long_capture_allocation_is_released_after_transcription() {
         let recorder = super::AudioRecorder::new();

@@ -9,9 +9,10 @@ pub fn should_release(selected: &str, cached: &str, idle_expired: bool) -> bool 
     selected != cached || idle_expired
 }
 pub fn reap(selected: &str) {
+    crate::gguf_asr::reap_standby();
     let idle = expired();
-    if should_release(selected, "parakeet", idle) { crate::transcribe_parakeet::try_release_model(); }
-    if should_release(selected, "nemotron", idle) { crate::transcribe_nemotron::try_release_model(); }
+    if selected != "parakeet" && selected != "cohere" { crate::transcribe_parakeet::try_release_active_model(); }
+    else if idle { crate::gguf_asr::try_release_idle(); }
 }
 #[cfg(test)] mod tests {
     use super::*;

@@ -14,7 +14,8 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-$sigPath = "src-tauri\target\release\bundle\nsis\Typr_${Version}_x64-setup.exe.sig"
+$releaseTarget = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { "src-tauri\target" }
+$sigPath = Join-Path $releaseTarget "release\bundle\nsis\Onyx_${Version}_x64-setup.exe.sig"
 if (-not (Test-Path $sigPath)) {
     throw "Signature file not found: $sigPath"
 }
@@ -27,13 +28,13 @@ $json = @{
     platforms = @{
         'windows-x86_64' = @{
             signature = $sig
-            url       = "https://github.com/sanirudh17/Typr/releases/download/v$Version/Typr_${Version}_x64-setup.exe"
+            url       = "https://github.com/sanirudh17/Typr/releases/download/v$Version/Onyx_${Version}_x64-setup.exe"
         }
     }
 }
 $text = $json | ConvertTo-Json -Depth 5
 
-$out = "src-tauri\target\release\bundle\nsis\latest.json"
+$out = Join-Path $releaseTarget "release\bundle\nsis\latest.json"
 [IO.File]::WriteAllText($out, $text, [Text.UTF8Encoding]::new($false))
 
 # Self-check: assert BOM is absent. If you ever see this throw, the build pipeline

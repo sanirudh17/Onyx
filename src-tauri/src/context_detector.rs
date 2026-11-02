@@ -465,7 +465,7 @@ pub fn list_running_apps() -> Vec<RunningApp> {
     unsafe {
         EnumWindows(Some(enum_running_apps_proc), &mut names as *mut Vec<String> as LPARAM);
     }
-    build_running_apps(names, "typr.exe")
+    build_running_apps(names, "onyx.exe")
 }
 
 #[cfg(not(windows))]

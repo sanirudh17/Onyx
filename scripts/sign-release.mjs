@@ -68,7 +68,7 @@ export function signRelease(version, installer) {
   }
   const config = JSON.parse(readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8'));
   const env = signingEnvironment(process.env, config.plugins.updater.pubkey);
-  const target = installer ? path.resolve(installer) : path.join(root, `src-tauri/target/release/bundle/nsis/Typr_${version}_x64-setup.exe`);
+  const target = installer ? path.resolve(installer) : path.join(process.env.CARGO_TARGET_DIR || path.join(root, 'src-tauri/target'), `release/bundle/nsis/Onyx_${version}_x64-setup.exe`);
   if (!existsSync(target)) throw new Error('Release installer not found. Build it before signing.');
   const cli = path.join(root, 'node_modules/@tauri-apps/cli/tauri.js');
   // No shell interpolation and no credentials in arguments or console output.
@@ -86,7 +86,7 @@ export function signRelease(version, installer) {
     unlinkSync(`${target}.sig`);
     throw new Error('Signature does not verify against the configured updater public key. Do not publish it.');
   }
-  console.log(`Signed Typr ${version} with the current updater key.`);
+  console.log(`Signed Onyx ${version} with the current updater key.`);
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

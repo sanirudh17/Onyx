@@ -1,0 +1,227 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-01T17:33:18.961789+00:00",
+  "title": "Design System: Onyx",
+  "extensions": {
+    "colorMeta": {
+      "primary": {
+        "role": "primary",
+        "displayName": "Onyx Indigo",
+        "tonalRamp": [
+          "oklch(15% 0.10 280)",
+          "oklch(26% 0.10 280)",
+          "oklch(38% 0.10 280)",
+          "oklch(49% 0.10 280)",
+          "oklch(61% 0.10 280)",
+          "oklch(72% 0.10 280)",
+          "oklch(84% 0.10 280)",
+          "oklch(95% 0.10 280)"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "Black Glass",
+        "tonalRamp": [
+          "oklch(15% 0 0)",
+          "oklch(26% 0 0)",
+          "oklch(38% 0 0)",
+          "oklch(49% 0 0)",
+          "oklch(61% 0 0)",
+          "oklch(72% 0 0)",
+          "oklch(84% 0 0)",
+          "oklch(95% 0 0)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "title": {
+        "displayName": "Page title",
+        "purpose": "Short page-level heading."
+      },
+      "body": {
+        "displayName": "Interface body",
+        "purpose": "Settings descriptions and transcript text.",
+        "rendering": "font-synthesis: none; -webkit-font-smoothing: auto; real locally bundled 400/500/600 weights."
+      },
+      "metric": {
+        "displayName": "Metric",
+        "purpose": "Secondary summary numbers with tabular figures."
+      }
+    },
+    "shadows": [
+      {
+        "name": "floating-menu",
+        "value": "0 8px 24px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.3)",
+        "purpose": "Separate floating custom menus from the shared ground."
+      },
+      {
+        "name": "recording-pill",
+        "value": "0 5px 18px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.04)",
+        "purpose": "Separate the small recording overlay from the desktop."
+      }
+    ],
+    "motion": [
+      {
+        "name": "control-state",
+        "value": "150ms ease",
+        "purpose": "Short color and background transitions."
+      },
+      {
+        "name": "sidebar-collapse",
+        "value": "220ms cubic-bezier(0.4, 0, 0.2, 1)",
+        "purpose": "Existing rail width transition; keep icon alignment stable."
+      },
+      {
+        "name": "entry-fade",
+        "value": "opacity only; sections 200ms ease, custom menus 120ms ease",
+        "purpose": "Reveal content without translated text; action buttons also retain transform: none."
+      },
+      {
+        "name": "native-window",
+        "value": "Native DWM minimize/maximize animations enabled",
+        "purpose": "Preserve compositor-managed window transitions rather than forcing their suppression."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "forms-stack",
+        "value": "820px"
+      },
+      {
+        "name": "dictionary-stack",
+        "value": "850px"
+      },
+      {
+        "name": "forms-wrap",
+        "value": "1100px"
+      }
+    ],
+    "material": {
+      "main": "Transparent WebView first; direct DWM attribute 38=3 requests the system acrylic backdrop, followed by DwmExtendFrameIntoClientArea with all margins -1. DWM attribute 20 sets dark/light appearance and attribute 33=2 requests rounded corners. No generic blur effect or custom tint in this path. Failed backdrop/frame-extension APIs use opaque fallback. Seed theme background before reveal.",
+      "floating": "Theme panel fill: dark rgba(42,43,46,.62), light rgba(250,250,252,.62); backdrop-filter: blur(24px) saturate(.75). Menus, dialogs, learning prompts and undo/warning toasts share this material.",
+      "fallback": "Opaque canvas for material failure or reduced transparency; system colors in forced-colors mode.",
+      "refresh": "Initialize material at launch; reapply only for explicit theme changes/theme-change events. No delayed resize, DPI or focus material reinitialization. DWM owns live background sampling and resizing. Focus gained resynchronizes visibility only. Native animations and WM_NCACTIVATE appearance safeguards remain; no classic Accent backend."
+    },
+    "previewNotes": "Tonal ramps are synthesized display previews, not additional application theme tokens. Component examples use synthetic zero data and do not represent user history.",
+    "selectLayout": {
+      "generalMaxWidth": "520px",
+      "modelRow": "Compact selector flex: 0 1 440px; min-width: 0; max-width: 440px. Row flex-wrap: wrap; align-items: center.",
+      "text": "Trigger values and options use white-space: normal; overflow-wrap: anywhere.",
+      "positioning": "Panel uses natural-content sizing within the viewport. Left, top and width are rounded to the nearest device pixel.",
+      "singleModel": "Cohere uses noninteractive .model-summary text; its hidden select[data-static-model] is excluded from dropdown enhancement. Summary: font-size 13px; line-height 1.4; padding-block 8px; margin-right 12px.",
+      "labels": "Whisper model choices explicitly distinguish compact Q5 Turbo, F16 unquantized Turbo and Q5 non-Turbo."
+    },
+    "controlLayout": {
+      "alignment": "inline-flex; align-items:center; justify-content:center; gap:7px; line-height:18px; vertical-align:middle",
+      "height": "min-height:36px; padding-top:0; padding-bottom:0. Segmented buttons min-height:32px.",
+      "highlight": "Action buttons use a faint white top-to-bottom wash with inset 0 1px rgba(255,255,255,.09); active segments use .16; light secondary controls use .65.",
+      "historyActions": "Copy/Edit/Delete: inline-flex centered, flex:0 0 52px; width:52px; height/min-height:28px; padding:0 8px; font-size:12px; line-height:18px; radius:6px. Group gap:6px. Retain the existing raised inset control finish. Transition only background-color, border-color and color, without opacity transition.",
+      "labels": "Stationary .button-label spans: display:block; line-height:18px; pointer-events:none. Where supported, text-box-trim:trim-both and text-box-edge:cap alphabetic.",
+      "opticalCentering": "Only History Edit/Delete and General #update-btn receive padding-top:2px. History Copy is unchanged; all three History controls retain their 52px by 28px geometry."
+    },
+    "assets": [
+      {
+        "path": "src/sidebar-icon.png",
+        "nativeSource": "src-tauri/icons/icon-source.png",
+        "provenance": "User-supplied Onyx monochrome waveform artwork, supplied with the explicit rename on 2026-11-01. No generated-image or third-party provenance asserted.",
+        "sha256": "25853fbfe86cbadeced442a29778b07b145da9ec7c8288d1d798db5e3317a148",
+        "usage": "Sidebar identity and favicon; the duplicate source generates native icon sizes.",
+        "description": "Graphite rounded-square ground with light monochrome waveform."
+      }
+    ],
+    "compatibility": {
+      "repository": "Typr",
+      "applicationId": "com.typr.app",
+      "rule": "Preserve existing stored data and upgrade identity despite the Onyx display name."
+    },
+    "verification": "Development-only app-switch backdrop correction; final preview approval remains pending. The copied local installer predates removal of delayed material reinitialization. No completed final packaged visual QA is asserted. Another installer build and GitHub push are not authorized."
+  },
+  "components": [
+    {
+      "name": "Primary button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Compact explicit primary action.",
+      "html": "<button class=\"ds-primary\"><span class=\"ds-label\">Download</span></button>",
+      "css": ".ds-primary{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:18px;min-height:36px;padding:0 16px;vertical-align:middle;background:var(--accent);color:#fff;border:0;border-radius:var(--radius);font-size:12px;font-weight:500;cursor:pointer;background-image:linear-gradient(180deg,rgba(255,255,255,.065),rgba(255,255,255,0));box-shadow:inset 0 1px rgba(255,255,255,.09);transition:background 150ms ease}.ds-primary:hover{background:var(--accent-hover)}.ds-primary:focus-visible{outline:2px solid var(--accent-hover);outline-offset:3px;}.ds-primary:disabled{opacity:.5;cursor:default} .ds-label{display:block;line-height:18px;pointer-events:none}@supports(text-box-trim:trim-both){.ds-label{text-box-trim:trim-both;text-box-edge:cap alphabetic}}"
+    },
+    {
+      "name": "Secondary button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Quiet toolbar and secondary action.",
+      "html": "<button class=\"ds-secondary\"><span class=\"ds-label\">Refresh</span></button>",
+      "css": ".ds-secondary{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:18px;min-height:36px;padding:0 16px;vertical-align:middle;background:var(--surface);color:var(--text-secondary);border:1px solid var(--border);border-radius:var(--radius);font-size:12px;font-weight:500;cursor:pointer;background-image:linear-gradient(180deg,rgba(255,255,255,.065),rgba(255,255,255,0));box-shadow:inset 0 1px rgba(255,255,255,.09);transition:background 150ms ease,color 150ms ease}.ds-secondary:hover{background:var(--surface-hover);color:var(--text)}.ds-secondary:focus-visible{outline:2px solid var(--accent-hover);outline-offset:3px;}:host-context(html[data-theme=\"light\"]) .ds-secondary{box-shadow:inset 0 1px rgba(255,255,255,.65)} .ds-label{display:block;line-height:18px;pointer-events:none}@supports(text-box-trim:trim-both){.ds-label{text-box-trim:trim-both;text-box-edge:cap alphabetic}}"
+    },
+    {
+      "name": "Text field",
+      "kind": "input",
+      "description": "Quiet text entry with an explicit focus ring.",
+      "html": "<input class=\"ds-field\" aria-label=\"Search your terms\" placeholder=\"Search your terms\">",
+      "css": ".ds-field{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;padding:7px 12px;color:var(--text);background:var(--surface);border:1px solid var(--border-strong);border-radius:var(--radius);font-size:13px;caret-color:var(--text)}.ds-field::placeholder{color:var(--text-tertiary);opacity:1}.ds-field:hover{border-color:var(--border-strong)}.ds-field:focus-visible{outline:2px solid var(--accent-hover);outline-offset:3px;}"
+    },
+    {
+      "name": "Sidebar item",
+      "kind": "nav",
+      "description": "Existing labeled sidebar selection.",
+      "html": "<button class=\"ds-nav\" aria-current=\"page\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" aria-hidden=\"true\"><path d=\"m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z\"/></svg>Home</button>",
+      "css": ".ds-nav{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;display:flex;align-items:center;gap:8px;padding:7px 10px 7px 16px;color:var(--text);background:var(--accent-subtle);border:0;box-shadow:inset 0 0 0 1px rgba(94,106,210,.18);border-radius:var(--radius);font-size:13px;font-weight:500;cursor:pointer}.ds-nav svg{color:var(--accent)}.ds-nav:hover{background:var(--surface-hover)}.ds-nav:focus-visible{outline:2px solid var(--accent-hover);outline-offset:3px;}"
+    },
+    {
+      "name": "Statistic card",
+      "kind": "card",
+      "refersTo": "stat-card",
+      "description": "Secondary numeric summary, with a flat hover state.",
+      "html": "<div class=\"ds-stat\"><div class=\"ds-stat-label\">Total words</div><div class=\"ds-stat-value\">0</div><div class=\"ds-stat-hint\">Words transcribed</div></div>",
+      "css": ".ds-stat{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;display:flex;flex-direction:column;gap:4px;padding:16px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius-lg);transition:background-color 150ms ease}.ds-stat:hover{background:var(--surface-hover)}.ds-stat-label{font-size:12px;font-weight:600;color:var(--text-secondary)}.ds-stat-value{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}.ds-stat-hint{font-size:11px;color:var(--text-tertiary)}"
+    },
+    {
+      "name": "Segmented choice",
+      "kind": "chip",
+      "description": "Compact mutually exclusive setting choices.",
+      "html": "<div class=\"ds-segments\"><button class=\"ds-segment\" aria-pressed=\"false\"><span class=\"ds-label\">Off</span></button><button class=\"ds-segment ds-selected\" aria-pressed=\"true\"><span class=\"ds-label\">On</span></button></div>",
+      "css": ".ds-segments{display:inline-flex;gap:2px;padding:2px;background:var(--surface);border:1px solid var(--border);border-radius:var(--radius)}.ds-segment{font-family:var(--font, \"IBM Plex Sans\", sans-serif);font-synthesis:none;display:inline-flex;align-items:center;justify-content:center;gap:7px;line-height:18px;min-height:32px;padding:0 14px;vertical-align:middle;border:0;border-radius:4px;background:transparent;color:var(--text-secondary);font-size:12px;font-weight:500;cursor:pointer}.ds-segment:hover{color:var(--text)}.ds-segment:focus-visible{outline:2px solid var(--accent-hover);outline-offset:3px;}.ds-selected{background:var(--accent);color:#fff;box-shadow:inset 0 1px rgba(255,255,255,.16);background-image:linear-gradient(180deg,rgba(255,255,255,.08),transparent)} .ds-label{display:block;line-height:18px;pointer-events:none}@supports(text-box-trim:trim-both){.ds-label{text-box-trim:trim-both;text-box-edge:cap alphabetic}}"
+    }
+  ],
+  "narrative": {
+    "northStar": "One continuous translucent work surface",
+    "overview": "Onyx keeps its established desktop utility layout and interface language: IBM Plex Sans, a labeled sidebar and restrained indigo controls. The user explicitly renamed the product from Typr to Onyx and supplied the monochrome waveform icon. Neutral black glass lets desktop color show softly through the window without turning the interface into a blue surface. The user requested Glint as a balance reference, while explicitly retaining Onyx's own appearance.\n\nThe name change is visual: the repository remains Typr and the stored application identity `com.typr.app` is preserved for upgrade compatibility. The supplied artwork is the original raster at `src/sidebar-icon.png`, duplicated as `src-tauri/icons/icon-source.png` for native icon generation; preserve its graphite rounded-square ground and light waveform instead of recoloring it to the accent.\n\nOne shared canvas sits under the sidebar and content. Quiet fills group controls; faint edges identify boundaries. Stronger opacity belongs to floating menus and dialogs so text remains readable over changing desktop content.\n\nThe icon provenance is user-supplied artwork, supplied with the Onyx rename on 2026-11-01; no generation prompt or third-party license is asserted. Earlier preview feedback confirmed improvements to glass, focus and animation. The later app-switch backdrop correction remains development-only pending preview approval; the copied local installer predates it. No completed final packaged visual QA is asserted, and another installer build or GitHub push is not authorized.",
+    "keyCharacteristics": [
+      "One shared neutral dark glass canvas.",
+      "IBM Plex Sans and the existing Onyx indigo accent.",
+      "Compact settings and readable, selectable transcript history.",
+      "Faint resting edges and explicit keyboard focus."
+    ],
+    "rules": [
+      {
+        "name": "The Shared Canvas Rule",
+        "body": "Keep the content pane transparent over the app canvas; do not stack another opaque pane behind it.",
+        "section": "colors"
+      },
+      {
+        "name": "The Accent Has a Job Rule",
+        "body": "Use indigo for selection, primary actions and focus, rather than tinting the dark material blue.",
+        "section": "colors"
+      },
+      {
+        "name": "The Real Material Rule",
+        "body": "Main-window translucency comes from Windows acrylic and transparent WebView surfaces. Do not simulate desktop content with decorative gradients.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preserve the existing Onyx sidebar, mark, font and indigo accent.",
+      "Do keep one shared canvas with only a subtle sidebar distinction.",
+      "Do provide a visible keyboard focus ring on interactive controls.",
+      "Do use custom dropdown panels and keep their labels legible.",
+      "Do use opaque fallbacks when native material is unavailable or reduced transparency is requested."
+    ],
+    "donts": [
+      "Don't introduce a blue tint into the neutral dark canvas.",
+      "Don't add another background layer to the content pane.",
+      "Don't wrap the transcript feed in an additional outlined container.",
+      "Don't clone Glint's navigation or replace Onyx's identity.",
+      "Don't use native Windows select popups in place of the app's custom menu panels."
+    ]
+  }
+}

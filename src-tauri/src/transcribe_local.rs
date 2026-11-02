@@ -403,15 +403,44 @@ pub fn model_filename(model_size: &str) -> String {
 }
 
 pub fn model_download_url(model_size: &str) -> String {
+    if let Some(artifact) = current_model_artifact(model_size) { return artifact.url(); }
     format!(
         "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{}.bin",
         model_size
     )
 }
 
+/// Official whisper.cpp conversions. Revisions and checksums are immutable;
+/// changing a catalog entry cannot silently replace an installed model.
+pub fn current_model_artifact(name: &str) -> Option<crate::gguf_asr::Artifact> {
+    let (filename, bytes, sha256) = match name {
+        "large-v3-turbo-q5_0" => ("ggml-large-v3-turbo-q5_0.bin", 574_041_195,
+            "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"),
+        "large-v3-turbo" => ("ggml-large-v3-turbo.bin", 1_624_555_275,
+            "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"),
+        "large-v3-q5_0" => ("ggml-large-v3-q5_0.bin", 1_081_140_203,
+            "d75795ecff3f83b5faa89d1900604ad8c780abd5739fae406de19f23ecd98ad1"),
+        _ => return None,
+    };
+    Some(crate::gguf_asr::Artifact { repository: "ggerganov/whisper.cpp",
+        revision: "5359861c739e955e79d9a303bcbc70fb988958b1", filename, bytes, sha256 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn current_whisper_models_have_verified_artifacts() {
+        for name in ["large-v3-turbo-q5_0", "large-v3-turbo", "large-v3-q5_0"] {
+            let artifact = current_model_artifact(name).unwrap();
+            assert_eq!(artifact.filename, model_filename(name));
+            assert_eq!(artifact.sha256.len(), 64);
+            assert!(artifact.bytes > 500_000_000);
+            assert!(model_download_url(name).contains(artifact.revision));
+        }
+        assert!(current_model_artifact("../../unknown").is_none());
+    }
 
     #[test]
     fn empty_audible_chunk_cannot_be_accepted_as_partial_success() {

@@ -1,0 +1,1 @@
+﻿IBM Plex Sans, upstream IBM/plex revision 71f558992315a12ca1f06a2215d57962a1992162. Regular, Medium and SemiBold are unmodified OFL-1.1 fonts, bundled for offline rendering.

@@ -2,6 +2,19 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <style id="startup-surface">
+      /* The native startup safety valve can reveal before external CSS/fonts.
+         Give that first document frame the same opaque fallback as the HWND. */
+      html:not([data-ui-ready="true"]) { background: #09090b; color-scheme: dark; }
+      html[data-theme="light"]:not([data-ui-ready="true"]) { background: #eef0f3; color-scheme: light; }
+      html:not([data-ui-ready="true"]) #app { visibility: hidden; }
+      html:not([data-ui-ready="true"])::after {
+        content: "Loading Onyx…"; position: fixed; inset: 0; display: grid;
+        place-items: center; color: #b8b8be; font: 13px/1.5 system-ui, sans-serif;
+        pointer-events: none;
+      }
+      html[data-theme="light"]:not([data-ui-ready="true"])::after { color: #555b66; }
+    </style>
     <script>
       // Paint the saved theme before first paint. The authoritative value lives
       // in settings and only resolves seconds later in loadSettings(), which
@@ -18,10 +31,7 @@
       } catch (e) {}
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Typr</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+    <title>Onyx</title>
     <link rel="icon" type="image/png" href="/src/sidebar-icon.png" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
@@ -55,8 +65,8 @@
       <aside id="sidebar">
         <div class="sidebar-header">
           <div class="app-identity">
-            <img class="app-icon" src="/src/sidebar-icon.png" alt="Typr Logo" width="30" height="30" />
-            <span class="app-name">Typr</span>
+            <img class="app-icon" src="/src/sidebar-icon.png" alt="Onyx Logo" width="30" height="30" />
+            <span class="app-name">Onyx</span>
           </div>
           <div id="status-indicator" class="ready">
             <span id="status-dot" class="ready"></span>
@@ -138,21 +148,22 @@
             <h2 class="section-title">Home</h2>
             <p class="section-desc">Your transcription history and statistics</p>
           </div>
+          <div id="recovery-recordings" class="hidden" role="region" aria-label="Recordings awaiting recovery"></div>
           
           <div class="dashboard-stats">
             <div class="stat-card">
               <span class="stat-label">Total Transcriptions</span>
-              <span class="stat-value" id="stat-count">0</span>
+              <span class="stat-value" id="stat-count">—</span>
               <span class="stat-hint">Recordings saved</span>
             </div>
             <div class="stat-card">
               <span class="stat-label">Total Words</span>
-              <span class="stat-value" id="stat-words">0</span>
+              <span class="stat-value" id="stat-words">—</span>
               <span class="stat-hint">Words transcribed</span>
             </div>
             <div class="stat-card">
               <span class="stat-label">Average Speed</span>
-              <span class="stat-value" id="stat-wpm">0</span>
+              <span class="stat-value" id="stat-wpm">—</span>
               <span class="stat-hint">Words per minute</span>
             </div>
           </div>
@@ -181,7 +192,7 @@
         <section id="section-general" class="content-section">
           <div class="section-header">
             <h2 class="section-title">General</h2>
-            <p class="section-desc">Input device, and how Typr runs on your system</p>
+            <p class="section-desc">Input device, and how Onyx runs on your system</p>
           </div>
           <div class="settings-group">
             <div class="group-title">Audio</div>
@@ -189,7 +200,7 @@
               <div class="setting-row">
                 <div class="setting-label">
                   <span class="label-text">Microphone</span>
-                  <span class="label-hint">Which input device Typr records from.</span>
+                  <span class="label-hint">Which input device Onyx records from.</span>
                 </div>
                 <div class="setting-control">
                   <select id="mic-select"></select>
@@ -221,7 +232,7 @@
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Keep running in background</span>
-                <span class="label-hint">Closing the window hides Typr to the tray so the hotkey keeps working.</span>
+                <span class="label-hint">Closing the window hides Onyx to the tray so the hotkey keeps working.</span>
               </div>
               <div class="setting-control">
                 <div class="toggle-group">
@@ -233,7 +244,7 @@
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Start on Windows login</span>
-                <span class="label-hint">Launch Typr hidden in the tray when you sign in.</span>
+                <span class="label-hint">Launch Onyx hidden in the tray when you sign in.</span>
               </div>
               <div class="setting-control">
                 <div class="toggle-group">
@@ -250,7 +261,7 @@
               <div class="setting-row">
                 <div class="setting-label">
                   <span class="label-text">Version <span id="app-version">&mdash;</span></span>
-                  <span class="label-hint" id="update-status">Typr checks for updates when it starts.</span>
+                  <span class="label-hint" id="update-status">Onyx checks for updates when it starts.</span>
                 </div>
                 <div class="setting-control">
                   <button id="update-btn" class="btn-primary">Check for updates</button>
@@ -286,13 +297,14 @@
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Transcription engine</span>
-                <span class="label-hint">Local engines run on your CPU. Whisper also supports optional NVIDIA acceleration. Cloud needs a Groq API key.</span>
+                <span class="label-hint">Parakeet and Cohere use GPU acceleration when available, with CPU fallback.</span>
+                <span id="engine-device-note" class="label-hint" aria-live="polite">Automatic GPU / CPU</span>
               </div>
               <div class="setting-control">
                 <div class="toggle-group">
                   <button id="engine-local" class="toggle-btn active">Local Whisper</button>
                   <button id="engine-parakeet" class="toggle-btn">Local Parakeet</button>
-                  <button id="engine-nemotron" class="toggle-btn">Local Nemotron</button>
+                  <button id="engine-cohere" class="toggle-btn">Local Cohere</button>
                   <button id="engine-cloud" class="toggle-btn">Groq Cloud</button>
                 </div>
               </div>
@@ -300,15 +312,14 @@
             <div class="setting-row setting-child" id="local-settings">
               <div class="setting-label">
                 <span class="label-text">Model size</span>
-                <span class="label-hint">Larger models hear better but are slower and use more memory.</span>
+                <span class="label-hint">All multilingual. Q5 is compressed for lower memory use; F16 is unquantized. The non-Turbo model uses a slower decoder.</span>
               </div>
               <div class="setting-control">
                 <div class="model-row">
                   <select id="model-select">
-                    <option value="small.en-q5_1">Small &middot; English (~190 MB) &middot; fastest</option>
-                    <option value="small">Small &middot; Multilingual (~466 MB)</option>
-                    <option value="medium.en-q5_0">Medium &middot; English (~539 MB) &middot; recommended</option>
-                    <option value="medium">Medium &middot; Multilingual (~1.5 GB) &middot; most accurate</option>
+                    <option value="large-v3-turbo-q5_0">Large v3 Turbo &middot; Q5 compact (~574 MB)</option>
+                    <option value="large-v3-turbo">Large v3 Turbo &middot; F16 unquantized (~1.6 GB)</option>
+                    <option value="large-v3-q5_0">Large v3 &middot; Q5 non-Turbo (~1.1 GB)</option>
                   </select>
                   <button id="download-btn" class="btn-primary">Download</button>
                   <button id="delete-model-btn" class="btn-danger hidden">Delete from disk</button>
@@ -347,13 +358,13 @@
             <div class="setting-row setting-child hidden" id="parakeet-settings">
               <div class="setting-label">
                 <span class="label-text">Parakeet model</span>
-                <span class="label-hint">Runs on the CPU, no GPU needed. About 640 MB on disk, and slower than Whisper on a machine with a GPU.</span>
+                <span class="label-hint">Runs locally with automatic acceleration. Choose Unified for English or TDT v3 for 25 languages.</span>
               </div>
               <div class="setting-control">
                 <div class="model-row">
                   <select id="parakeet-model-select">
-                    <option value="v3">v3 &middot; 25 languages &middot; recommended</option>
-                    <option value="v2">v2 &middot; English only &middot; faster</option>
+                    <option value="unified-en">Unified English · Recommended · GPU streaming (~731 MB)</option>
+                    <option value="v3-gguf">TDT v3 · Multilingual · 25 languages (~740 MB)</option>
                   </select>
                   <button id="parakeet-download-btn" class="btn-primary">Download</button>
                   <button id="parakeet-delete-btn" class="btn-danger hidden">Delete from disk</button>
@@ -363,24 +374,24 @@
             <div id="parakeet-download-progress" class="hidden">
               <div id="parakeet-progress-bar"><div id="parakeet-progress-fill"></div></div>
             </div>
-            <div class="setting-row setting-child hidden" id="nemotron-settings">
+            <div class="setting-row setting-child hidden" id="cohere-settings">
               <div class="setting-label">
-                <span class="label-text">Nemotron model</span>
-                <span class="label-hint">FastConformer-RNNT streaming transducer on CPU. High accuracy speech recognition.</span>
+                <span class="label-text">Cohere model</span>
+                <span class="label-hint">Local speech recognition with automatic acceleration and CPU fallback. Cohere Transcribe Q8 uses about 2.4 GB on disk.</span>
               </div>
               <div class="setting-control">
                 <div class="model-row">
-                  <select id="nemotron-model-select">
-                    <option value="v3_5">v3.5 &middot; 40 languages &middot; recommended</option>
-                    <option value="v3">v3 &middot; English only &middot; faster</option>
+                  <select id="cohere-model-select" hidden data-static-model>
+                    <option value="03_2026">Transcribe 03-2026 &middot; Q8 (~2.4 GB)</option>
                   </select>
-                  <button id="nemotron-download-btn" class="btn-primary">Download</button>
-                  <button id="nemotron-delete-btn" class="btn-danger hidden">Delete from disk</button>
+                  <span class="model-summary">Transcribe 03-2026 &middot; Q8 (~2.4 GB)</span>
+                  <button id="cohere-download-btn" class="btn-primary">Download</button>
+                  <button id="cohere-delete-btn" class="btn-danger hidden">Delete from disk</button>
                 </div>
               </div>
             </div>
-            <div id="nemotron-download-progress" class="hidden">
-              <div id="nemotron-progress-bar"><div id="nemotron-progress-fill"></div></div>
+            <div id="cohere-download-progress" class="hidden">
+              <div id="cohere-progress-bar"><div id="cohere-progress-fill"></div></div>
             </div>
             <div class="setting-row setting-child hidden" id="cloud-model-settings">
               <div class="setting-label">
@@ -405,7 +416,7 @@
           </div>
           <div class="info-card">
             <div class="info-card-title">AI Post-Processing</div>
-            <div class="info-card-body">Sends your transcript to <b>Groq</b> for a cleanup pass that fixes spelling, casing, punctuation, filler words, and context-based mis-hearings (e.g. <code>write</code> a letter vs <code>right</code> turn). Needs internet. If it's offline or slow, Typr falls back to standard cleanup instantly, so dictation never stalls.</div>
+            <div class="info-card-body">Sends your transcript to <b>Groq</b> for a cleanup pass that fixes spelling, casing, punctuation, filler words, and context-based mis-hearings (e.g. <code>write</code> a letter vs <code>right</code> turn). Needs internet. If it's offline or slow, Onyx falls back to standard cleanup instantly, so dictation never stalls.</div>
           </div>
           <div class="settings-group">
             <div class="settings-list">
@@ -764,7 +775,7 @@
                     <p id="write-model-status" class="ai-model-status" role="status" aria-live="polite"></p>
                   </div>
                 </div>
-                <p class="settings-note">Try &ldquo;Make this more polite&rdquo; or &ldquo;Shorten this to two sentences.&rdquo; Keep the field focused while Typr edits. Your clipboard is restored afterward.</p>
+                <p class="settings-note">Try &ldquo;Make this more polite&rdquo; or &ldquo;Shorten this to two sentences.&rdquo; Keep the field focused while Onyx edits. Your clipboard is restored afterward.</p>
                 <p class="settings-note">The selected text and spoken instruction are sent to Groq for editing. Rewritten text is kept out of dictation history. To undo an edit, press Ctrl+Z in the edited app; no highlighting is needed.</p>
                 <p id="write-key-note" class="settings-note hidden">Paste your Groq API key above to start editing.</p>
               </div>
@@ -779,7 +790,7 @@
         <section id="section-dictionary" class="content-section">
           <div class="section-header">
             <h2 class="section-title">Dictionary</h2>
-            <p class="section-desc">Names and spellings you want Typr to remember</p>
+            <p class="section-desc">Names and spellings you want Onyx to remember</p>
           </div>
 
           <div class="dictionary-toolbar dictionary-main-toolbar">
@@ -813,7 +824,7 @@
                 <label>Max phrase (characters)<input id="learning-phrase" type="number" min="2" max="32" value="12" class="dict-input" /></label>
               </div>
               <p class="dictionary-help">Learning is always active; every addition needs your confirmation. Confirmed terms accompany cloud transcription and AI cleanup. Observed edits and pending suggestions stay on this device.</p>
-              <p class="dictionary-help">Local Whisper uses recognition hints with AI off. Parakeet and Nemotron use your terms through AI cleanup; their current decoders do not support recognition hints. Dictionary never creates a Snippet replacement.</p>
+              <p class="dictionary-help">Parakeet uses confirmed spellings as recognition hints. AI cleanup can also use your terms with every engine. Dictionary hints guide recognition in context; use Snippets for exact replacements.</p>
             </div>
           </details>
         </section>
@@ -837,11 +848,11 @@
               </div>
               <div class="replacement-add-grid">
                 <div class="input-group">
-                  <label for="replace-find">Shortcut / Find</label>
+                  <label for="replace-find">Shortcut / find</label>
                   <input type="text" id="replace-find" class="dict-input" placeholder="e.g. brb or tory" />
                 </div>
                 <div class="input-group">
-                  <label for="replace-with">Snippet / Replace With</label>
+                  <label for="replace-with">Snippet / replace with</label>
                   <input type="text" id="replace-with" class="dict-input" placeholder="e.g. be right back or Tauri" />
                 </div>
                 <div class="checkbox-group">
@@ -862,9 +873,9 @@
               
               <div id="dict-replacements-table" class="replacements-table-container">
                 <div class="replacements-table-header">
-                  <div class="col-find">Shortcut (Find)</div>
+                  <div class="col-find">Shortcut</div>
                   <div class="col-arrow"></div>
-                  <div class="col-replace">Snippet (Replace With)</div>
+                  <div class="col-replace">Expands to</div>
                   <div class="col-opts">Settings</div>
                   <div class="col-action"></div>
                 </div>
@@ -880,7 +891,7 @@
     </div>
     <dialog id="clear-data-dialog" class="data-dialog" aria-labelledby="clear-data-title" aria-describedby="clear-data-description clear-data-kept">
       <h2 id="clear-data-title">Clear local data?</h2>
-      <p id="clear-data-description">This permanently deletes your transcription history, logs, and saved review or temporary recordings. This cannot be undone.</p>
+      <p id="clear-data-description">This permanently deletes your transcription history, logs, saved recovery or review recordings, and disposable app caches. This cannot be undone. Files still in use may stay until the app closes.</p>
       <p id="clear-data-kept">Your settings, dictionary, API key, and downloaded models will stay.</p>
       <p id="clear-data-error" class="data-dialog-error hidden" role="alert"></p>
       <div class="data-dialog-actions">

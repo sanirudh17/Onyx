@@ -1,6 +1,6 @@
-//! Local Nemotron audio-level A/B. Temporary files only; no uploads or app writes.
+//! Local Cohere audio-level A/B. Temporary files only; no uploads or app writes.
 use std::path::PathBuf;
-use typr_lib::{audio_chunker, transcribe_nemotron};
+use typr_lib::{audio_chunker, transcribe_cohere};
 struct Temp(PathBuf);
 impl Drop for Temp { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
 
@@ -9,8 +9,8 @@ async fn main() -> Result<(), String> {
     let clips: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
     if clips.is_empty() { return Err("Expected prepared WAV paths".into()); }
     let folder = dirs::config_dir().ok_or("No app directory")?.join("com.typr.app")
-        .join(transcribe_nemotron::model_dir_name("v3.5"));
-    transcribe_nemotron::prewarm(&folder)?;
+        .join(transcribe_cohere::model_dir_name("v3.5"));
+    transcribe_cohere::prewarm(&folder)?;
     for path in clips {
         let (samples, rate) = audio_chunker::read_wav_samples(&path)?;
         for scale in [1.0f32, 2.5] {
@@ -21,7 +21,7 @@ async fn main() -> Result<(), String> {
             std::io::Write::write_all(&mut std::io::BufWriter::new(file), &audio_chunker::samples_to_wav_bytes(&scaled, rate)?)
                 .map_err(|e| e.to_string())?;
             let started = std::time::Instant::now();
-            let text = transcribe_nemotron::transcribe_nemotron(&folder, &temp.0).await?;
+            let text = transcribe_cohere::transcribe_cohere(&folder, &temp.0).await?;
             println!("AUDIO LEVEL {}", serde_json::json!({"file": path.file_name().unwrap_or_default().to_string_lossy(),
                 "scale": scale, "decode_ms": started.elapsed().as_millis(), "text": text}));
         }

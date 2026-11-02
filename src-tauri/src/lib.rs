@@ -5,7 +5,11 @@ pub mod audio_chunker;
 pub mod transcribe_local;
 pub mod transcribe_groq;
 pub mod transcribe_parakeet;
-pub mod transcribe_nemotron;
+pub mod gguf_asr;
+pub mod gguf_stream;
+pub mod gpu_guard;
+pub mod transcribe_cohere;
+pub mod recovery;
 pub mod cleanup;
 pub mod paste;
 pub mod recorder;
@@ -30,6 +34,7 @@ pub mod email_assemble;
 pub mod overlay;
 pub mod write_mode;
 pub mod selection;
+pub mod window_material;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {

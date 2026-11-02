@@ -3,7 +3,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::AppHandle;
 use tauri_plugin_shell::process::CommandChild;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+static START_EPOCH: AtomicU64 = AtomicU64::new(0);
+pub fn cancel_pending_start() { START_EPOCH.fetch_add(1, Ordering::SeqCst); }
 static CURRENT_GPU: AtomicBool = AtomicBool::new(false);
 pub fn current_backend_is_gpu() -> bool { CURRENT_GPU.load(Ordering::SeqCst) }
 
@@ -113,9 +115,11 @@ pub fn should_spin_down(
 /// Ensures the local Whisper HTTP server is running with the specified model.
 /// If the server is already running with a different model, it stops the old server and starts a new one.
 pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(), String> {
+    let epoch = START_EPOCH.load(Ordering::SeqCst);
     // Serialise concurrent (re)starts (prewarm-at-start vs lazy-ensure-at-stop). The
     // second caller waits here and then hits the `already_running` fast path below.
     let _ensure_guard = ENSURE_LOCK.lock().await;
+    if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
 
     if !model_path.exists() {
         return Err("Whisper model not found. Please download a model first.".to_string());
@@ -135,6 +139,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
         let start_time = Instant::now();
         let timeout = Duration::from_secs(15);
         while start_time.elapsed() < timeout {
+            if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
             if is_server_healthy().await {
                 return Ok(());
             }
@@ -152,6 +157,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
     // would try to re-acquire it and deadlock.
     stop_server_inner().await;
     wait_for_port_free().await;
+    if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
 
     println!(
         "[Typr] Starting persistent {} Whisper HTTP Server with model {:?}",
@@ -277,6 +283,7 @@ pub async fn ensure_running(app: &AppHandle, model_path: &PathBuf) -> Result<(),
             let start_time = Instant::now();
             let timeout = Duration::from_secs(15);
             while start_time.elapsed() < timeout {
+                if START_EPOCH.load(Ordering::SeqCst) != epoch { return Err("Whisper preparation superseded by a model change.".into()); }
                 if is_server_healthy().await {
                     println!(
                         "[Typr] Persistent Whisper Server is healthy and ready in {:?}",
@@ -321,12 +328,15 @@ async fn stop_server_inner() {
 /// next begins. `ensure_running` must NOT call this — it holds the lock and calls
 /// `stop_server_inner` directly.
 pub async fn stop_server() {
+    // Interrupt a pending health wait before waiting for its startup lock.
+    cancel_pending_start();
     let _ensure_guard = ENSURE_LOCK.lock().await;
     stop_server_inner().await;
 }
 
 /// Keep queued prewarms from opening runtime files while they are removed.
 pub async fn with_server_stopped<T>(operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    cancel_pending_start();
     let _ensure_guard = ENSURE_LOCK.lock().await;
     stop_server_inner().await;
     wait_for_port_free().await;
@@ -364,6 +374,17 @@ async fn is_server_healthy() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn stop_invalidates_preparation_before_waiting_for_startup_lock() {
+        let guard = ENSURE_LOCK.lock().await;
+        let before = START_EPOCH.load(Ordering::SeqCst);
+        let stopping = tokio::spawn(stop_server());
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while START_EPOCH.load(Ordering::SeqCst) == before { tokio::task::yield_now().await; }
+        }).await.expect("stop must signal cancellation while preparation owns the lock");
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(2), stopping).await.unwrap().unwrap();
+    }
 
     #[test]
     fn test_warm_server_matches() {

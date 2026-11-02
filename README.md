@@ -1,8 +1,10 @@
 <div align="center">
 
-<img src="src-tauri/icons/128x128@2x.png" width="112" alt="Typr icon" />
+<img src="src-tauri/icons/128x128@2x.png" width="112" alt="Onyx icon" />
 
-# Typr
+# Onyx
+
+Previously Typr. Onyx retains the existing settings, downloaded models and updater connection.
 
 **A fast, local-first voice-to-text dictation app for Windows.**
 
@@ -21,7 +23,7 @@ Press a hotkey, speak, and your words are typed straight into the window you are
 
 A voice-to-text dictation app for Windows. Press a hotkey, speak, and your words are typed into whatever window you are already in — Gmail, VS Code, WhatsApp, a terminal.
 
-Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or Nemotron, or with optional NVIDIA acceleration for Whisper — or through the **Groq Cloud API** when you want the lowest latency. An optional AI pass cleans up filler words and punctuation, and can match its writing style to the app you are dictating into.
+Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or Cohere, or with optional NVIDIA acceleration for Whisper — or through the **Groq Cloud API** when you want the lowest latency. An optional AI pass cleans up filler words and punctuation, and can match its writing style to the app you are dictating into.
 
 > **New here?** Follow the step-by-step [**Setup guide**](#download--install) — about five minutes, and it covers the one-time model download.
 
@@ -51,7 +53,7 @@ Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or N
 - Manage preferred spellings, aliases, categories and context notes.
 - Local correction observation is always active and suggests names you fix after dictation. The slim bar asks **Add ‘word’ to dictionary?** Choose **Yes** to add it; **No**, Escape or expiry discard it.
 - Confirmed terms guide context-aware AI cleanup for every speech engine. Whisper recognition prompts remain disabled because regression recordings showed omitted speech when bias prompts were used. Dictionary guidance cannot guarantee an unfamiliar name from ambiguous audio.
-- Current Parakeet/Nemotron decoders do not support hotword biasing. Edit observation depends on Windows accessibility support; add terms directly in **Dictionary** when observation is unavailable.
+- Current Parakeet GGUF models receive confirmed dictionary spellings and snippet triggers as decoder vocabulary hints. Hints improve recognition without forcing replacements. Edit observation depends on Windows accessibility support; add terms directly in **Dictionary** when observation is unavailable.
 - Observation supports editable browser containers and value-only inputs when Windows exposes a stable field identity. Brief accessibility interruptions are retried; password fields, terminals and unsupported editors are excluded. See [observer and local cleanup review](docs/DICTIONARY_OBSERVER_AND_S1_REVIEW.md) for limitations and the S1-mini CPU trial.
 - [Details, privacy, limitations and a short check](docs/AUTO_LEARNING_DICTIONARY.md).
 - [Focused check using saved dictionary words](docs/DICTIONARY_FOCUSED_CHECK.md).
@@ -63,9 +65,9 @@ Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or N
 - **Live waveform overlay** while recording, so you can see audio is actually reaching the app.
 
 **Three transcription engines**
-- **Local Whisper on CPU, with optional NVIDIA acceleration.** Runs entirely on your machine. NVIDIA support is downloaded separately and includes its matching CUDA libraries, so no system-wide CUDA install is required. Four model sizes, ~190 MB to ~1.5 GB.
+- **Local Whisper on CPU, with optional NVIDIA acceleration.** Runs entirely on your machine. NVIDIA support is downloaded separately and includes its matching CUDA libraries, so no system-wide CUDA install is required. The selector contains the current Large v3 Turbo and Large v3 families; legacy choices are retired.
 - **Remove NVIDIA support** from Engine settings to reclaim its disk space. Whisper returns to CPU and your downloaded speech models are kept.
-- **Local Parakeet on the CPU.** NVIDIA's Parakeet TDT 0.6B, run in-process — no GPU, no sidecar process, no CUDA. One model, ~640 MB, covering 25 European languages with automatic detection.
+- **Local Parakeet with automatic acceleration.** Current GGUF choices are Unified English (~731 MB) and TDT v3 multilingual (~740 MB). Legacy selections have been retired. Cohere Transcribe (~2.4 GB) is also available as a separate local engine. Parakeet and Cohere run in-process with automatic Vulkan acceleration on Windows x64 and CPU fallback, without CUDA. See [current local models](docs/CURRENT_LOCAL_MODELS.md) for versions, licenses and streaming limits.
 - **Groq Cloud.** `whisper-large-v3` for accuracy, or `whisper-large-v3-turbo` for lower latency.
 
 **Optional AI cleanup**
@@ -83,7 +85,7 @@ Transcription runs **fully offline** — on your CPU with Whisper, Parakeet or N
 - Editing: *"scratch that"*, *"delete last word"*, *"all caps that"*, *"make it a list"*
 
 **Getting your words right**
-- **Dictionary** — preferred spellings bias supported recognition engines and guide contextual AI cleanup. Current Parakeet/Nemotron decoders use these terms through AI cleanup. Dictionary never applies a deterministic replacement rule; ambiguous recognition can still be wrong.
+- **Dictionary** — preferred spellings bias supported recognition engines and guide contextual AI cleanup. Parakeet also receives preferred spellings directly as native decoder vocabulary hints; contextual AI guidance remains available across engines. Dictionary never applies a deterministic replacement rule; ambiguous recognition can still be wrong.
 - **Snippets** — exact find-and-replace rules. Good for a word that is always misheard the same way, or for expanding a shortcut like `brb` or `my email`. A shortcut dictated on its own pastes the saved expansion directly, without AI cleanup. Leave case matching off for spoken triggers, since speech engines often capitalize standalone phrases.
 
 **Write Mode**
@@ -148,19 +150,18 @@ Everything between releasing the hotkey and text appearing runs as one pipeline.
 
 **Transcription**
 
-| | Local Whisper | Local Parakeet | Groq Cloud |
-|---|---|---|---|
-| Runs on | CPU; optional NVIDIA CUDA | Any modern CPU | Groq's servers |
-| Network | None | None | Required |
-| Audio leaves your machine | No | No | Yes |
-| Model download | 190 MB – 1.5 GB | ~640 MB | None |
-| Languages | 99+ | 25 (v3) or English (v2) | 99+ |
-| Speed, measured on an 82s dictation | ~12s | ~15s | ~2s |
-| Best for | Sensitive work on a GPU machine | Machines with no NVIDIA GPU | Speed |
+| | Local Whisper | Local Parakeet | Local Cohere | Groq Cloud |
+|---|---|---|---|---|
+| Runs on | CPU; optional NVIDIA CUDA | Automatic Vulkan on Windows x64; CPU fallback | Automatic Vulkan on Windows x64; CPU fallback | Groq servers |
+| Network for recognition | None | None | None | Required |
+| Audio leaves your machine | No | No | No | Yes |
+| Model download | ~574 MB?1.62 GB | ~731?740 MB | ~2.41 GB | None |
+| Languages | Multilingual | Unified English or TDT v3 multilingual | Multilingual | Multilingual |
 
-Speed figures are measured end-to-end on one machine, not vendor claims. The ordering matters
-more than the numbers: Parakeet exists to make local transcription work **without** a GPU, not
-to be the fastest option on a machine that has one.
+AI cleanup is a separate optional cloud stage for every speech engine. Latency
+varies with recording length, hardware, model residency and provider response.
+See [development measurements and limits](docs/UI_AND_BUG_FIXES_REVIEW.md).
+
 
 Groq offers two speech models. `whisper-large-v3` is the more accurate of the two and is the default; `whisper-large-v3-turbo` trades some accuracy for lower latency.
 
@@ -168,9 +169,9 @@ Groq offers two speech models. `whisper-large-v3` is the more accurate of the tw
 
 The model pickers discover available Groq text models using your saved API key. They check on launch, after a key change, and hourly (including while running in the tray). **Refresh** checks manually, with a short cooldown to avoid repeated requests. AI cleanup and Write Mode have independent selections; changing one leaves the other unchanged. Existing settings inherit the previous shared choice once.
 
-The last successful catalog is cached locally for offline use. Failed refreshes keep your selection. If a successful refresh no longer lists it, Typr chooses an available replacement, preferring the same family, and displays the change. Discovery sends no audio or transcript; only the API key authenticates the model-list request.
+The last successful catalog is cached locally for offline use. Failed refreshes keep your selection. If a successful refresh no longer lists it, Onyx chooses an available replacement, preferring the same family, and displays the change. Discovery sends no audio or transcript; only the API key authenticates the model-list request.
 
-Groq's catalog does not declare model capabilities. Typr excludes known speech, speech-synthesis, safety, embedding and tool-agent families from the text picker. Future models using standard Chat Completions can be selected without an app update; a new model requiring a different API or special parameters may still need compatibility work. Availability and cleanup quality also depend on Groq's account permissions and the chosen model.
+Groq's catalog does not declare model capabilities. Onyx excludes known speech, speech-synthesis, safety, embedding and tool-agent families from the text picker. Future models using standard Chat Completions can be selected without an app update; a new model requiring a different API or special parameters may still need compatibility work. Availability and cleanup quality also depend on Groq's account permissions and the chosen model.
 
 These starter models were measured end-to-end in-app, on one machine and network — treat as indicative, not benchmarks:
 
@@ -186,7 +187,7 @@ Qwen is the bootstrap default. Fallback cleanup prefers another available family
 
 ## Settings Reference
 
-**General** — microphone selection; whether Typr keeps running in the tray when you close the window; whether it starts on login.
+**General** — microphone selection; whether Onyx keeps running in the tray when you close the window; whether it starts on login.
 
 **Engine** — Local Whisper, Local Parakeet, or Groq Cloud. Whisper exposes model size and a download button; Parakeet exposes its variant (v3 multilingual or v2 English-only) and a download button; Cloud exposes your API key and the speed/accuracy choice.
 
@@ -219,13 +220,13 @@ Qwen is the bootstrap default. Fallback cleanup prefers another available family
 ### Step 1 — Install the app
 
 1. Go to the [**Releases page**](https://github.com/sanirudh17/Typr/releases/latest).
-2. Under **Assets**, download **`Typr_0.3.2_x64-setup.exe`** *(the `.msi` is an alternative if your workplace requires MSI)*.
+2. Under **Assets**, download **`Typr_0.4.0_x64-setup.exe`** *(the `.msi` is an alternative if your workplace requires MSI)*.
 3. Run it. Windows SmartScreen may warn you because the installer is not code-signed — click **More info → Run anyway**.
-4. Launch **Typr**. It opens on the **Home** tab, which will be empty until you dictate for the first time. The tabs down the left side are where everything below happens.
+4. Launch **Onyx**. It opens on the **Home** tab, which will be empty until you dictate for the first time. The tabs down the left side are where everything below happens.
 
-> Typr keeps running in the system tray after you close the window, so the hotkey keeps working. That is intentional — find it by the waveform icon near the clock.
+> Onyx keeps running in the system tray after you close the window, so the hotkey keeps working. That is intentional — find it by the waveform icon near the clock.
 
-**You only have to do this once.** From 0.1.3 onward Typr updates itself — see [Updating](#updating) below.
+**You only have to do this once.** From 0.1.3 onward Onyx updates itself — see [Updating](#updating) below.
 
 ### Step 2 — Pick your transcription engine
 
@@ -243,17 +244,17 @@ Both local engines run entirely on your computer, and nothing you say leaves the
 
 ### Step 3 — Download a model (Local Whisper or Local Parakeet only)
 
-**Neither local engine can transcribe anything until you do this.** Until a model is downloaded, pressing the hotkey produces nothing. Typr shows a yellow warning on the Engine tab while a model is missing.
+**Neither local engine can transcribe anything until you do this.** Until a model is downloaded, pressing the hotkey produces nothing. Onyx shows a yellow warning on the Engine tab while a model is missing.
 
 **For Local Whisper:**
 1. On the **Engine** tab, make sure **Local Whisper** is selected.
-2. From **Model size**, pick **Medium · English (~539 MB) · recommended**.
+2. From **Model size**, pick **Large v3 Turbo · Multilingual (~574 MB)**, or a smaller model if your CPU needs it.
 3. Click **Download** and wait for the progress bar to finish. It only has to be done once.
 
 **For Local Parakeet:**
 1. On the **Engine** tab, make sure **Local Parakeet** is selected.
-2. Leave **Parakeet model** on **v3 · 25 languages · recommended**.
-3. Click **Download** (about 640 MB) and wait for it to finish. Once only.
+2. Choose **Unified · English** or **TDT v3 · 25 languages**.
+3. Click **Download** (about 731–740 MB) and wait for its checksum verification to finish.
 
 Models are saved to `%APPDATA%\com.typr.app\`. Paste that path into the File Explorer address bar to see them.
 
@@ -266,18 +267,18 @@ A key is needed for **exactly two optional things**: the **Groq Cloud** engine, 
 > ### ⚠️ Groq, not Grok
 > The site is **`console.groq.com`** — **Groq** with a **Q**, an AI inference company.
 > It is **not** `grok.com`, which is Elon Musk's Grok chatbot and a completely different
-> product. A key from grok.com (or an OpenAI / ChatGPT key) **will not work** in Typr.
+> product. A key from grok.com (or an OpenAI / ChatGPT key) **will not work** in Onyx.
 > Groq keys always start with **`gsk_`**.
 
 **Getting the key:**
 
 1. Go to **[console.groq.com](https://console.groq.com)** and sign in — you can use a Google account. It is free, and no credit card is asked for.
 2. In the left sidebar, click **API Keys**.
-3. Click **Create API Key**, give it any name (e.g. `Typr`), and confirm.
+3. Click **Create API Key**, give it any name (e.g. `Onyx`), and confirm.
 4. The key is shown **once**. Click **Copy**. It looks like `gsk_AbCd1234...`.
    If you close the dialog without copying, the key cannot be shown again — just delete it and create another.
 
-**Putting the key into Typr:**
+**Putting the key into Onyx:**
 
 - **For Cloud transcription** — **Engine** tab → select **Groq Cloud** → paste into the **Groq API key** box.
 - **For AI cleanup** — **AI** tab → turn **AI Cleanup** to **On** → paste into the **Groq API key** box that appears.
@@ -300,7 +301,7 @@ If nothing is typed, see [Troubleshooting](#troubleshooting).
 
 ## Updating
 
-From **0.1.3** onward Typr tells you when it can update itself. On startup it quietly asks GitHub whether a newer release exists; if one does, a message appears in the title bar — *"Typr 0.1.4 is available"* — with **Update** and **Later** beside it. Installing runs with a progress bar and no setup wizard: Typr closes, updates, and comes back. Your settings, history, dictionary, and downloaded models are all left alone.
+From **0.1.3** onward Onyx tells you when it can update itself. On startup it quietly asks GitHub whether a newer release exists; if one does, a message appears in the title bar — *"Onyx 0.1.4 is available"* — with **Update** and **Later** beside it. Installing runs with a progress bar and no setup wizard: Onyx closes, updates, and comes back. Your settings, history, dictionary, and downloaded models are all left alone.
 
 **Upgrading from 0.2.2 or earlier:** download and run the installer from Releases once. The updater signing key changed in 0.3.0, so those older builds cannot verify updates with their original key. Installing over the existing copy keeps your local data and downloaded models. Users on 0.3.0 can use the in-app updater.
 
@@ -312,9 +313,9 @@ You can check whenever you like from **General → Updates**. A failed check on 
 
 > **Coming from 0.1.0 or 0.1.1?** Those builds have no updater in them, so this one time you need to download and run the installer from the [Releases page](https://github.com/sanirudh17/Typr/releases/latest) yourself. Install it over your existing copy — nothing is lost. Every update after that is automatic.
 >
-> **On 0.1.2?** You can update from inside the app, but 0.1.2 has no title-bar message — it only shows the new version under **General → Updates**, so you have to look. From 0.1.3 on, Typr comes and tells you.
+> **On 0.1.2?** You can update from inside the app, but 0.1.2 has no title-bar message — it only shows the new version under **General → Updates**, so you have to look. From 0.1.3 on, Onyx comes and tells you.
 
-Version 0.3.2 includes the CPU runtime in the small installer. For optional NVIDIA support, open **Engine**, choose **NVIDIA GPU** under **Whisper processing**, then click **Download NVIDIA support**. The pinned, checksum-verified download is about 685 MB and occupies about 1.2 GB after extraction; it is reused across app updates. Use **Delete NVIDIA support** to reclaim that space and return Whisper to CPU. Speech models are separate downloads.
+Version 0.4.0 includes the CPU runtime in the small installer. For optional NVIDIA support, open **Engine**, choose **NVIDIA GPU** under **Whisper processing**, then click **Download NVIDIA support**. The pinned, checksum-verified download is about 685 MB and occupies about 1.2 GB after extraction; it is reused across app updates. Use **Delete NVIDIA support** to reclaim that space and return Whisper to CPU. Speech models are separate downloads.
 
 ---
 
@@ -343,7 +344,7 @@ NVIDIA support downloads to a versioned `runtimes/whisper-cuda-b5454` folder in
 app data when requested. The download is limited in size, checked against its
 pinned SHA-256, extracted through a flat filename allowlist, and validated
 before becoming selectable. CPU remains available if downloading or CUDA fails.
-Local Parakeet and Nemotron do not need this download.
+Local Parakeet and Cohere do not need this download.
 
 ### Run and build
 
@@ -357,8 +358,8 @@ npm run tauri build   # installers
 ```
 
 Installers land in:
-- `src-tauri/target/release/bundle/nsis/Typr_0.3.2_x64-setup.exe`
-- `src-tauri/target/release/bundle/msi/Typr_0.3.2_x64_en-US.msi`
+- `src-tauri/target/release/bundle/nsis/Typr_0.4.0_x64-setup.exe`
+- `src-tauri/target/release/bundle/msi/Typr_0.4.0_x64_en-US.msi`
 
 Speech models are downloaded separately through Engine settings and stored in app data.
 
@@ -371,8 +372,8 @@ The signing tool requires a nonempty password and rejects the revoked key.
 
 ```powershell
 npm run tauri -- build --ci --no-sign --bundles nsis,msi
-powershell -NoProfile -File scripts/sign-local-release.ps1 -Version 0.3.2
-powershell -NoProfile -File scripts/write-latest-json.ps1 -Version 0.3.2 -NotesFile release-notes-v0.3.2.md
+powershell -NoProfile -File scripts/sign-local-release.ps1 -Version 0.4.0
+powershell -NoProfile -File scripts/write-latest-json.ps1 -Version 0.4.0 -NotesFile release-notes-v0.4.0.md
 ```
 
 The local signing script reads the external key and a Windows-protected password, restores its
@@ -383,13 +384,13 @@ fetches `latest.json` from the latest release tag. Do not publish an unverified 
 
 ```json
 {
-  "version": "0.3.2",
+  "version": "0.4.0",
   "notes": "What changed",
   "pub_date": "2026-10-11T00:00:00Z",
   "platforms": {
     "windows-x86_64": {
       "signature": "<contents of the .sig file>",
-      "url": "https://github.com/sanirudh17/Typr/releases/download/v0.3.2/Typr_0.3.2_x64-setup.exe"
+      "url": "https://github.com/sanirudh17/Typr/releases/download/v0.4.0/Typr_0.4.0_x64-setup.exe"
     }
   }
 }
@@ -427,7 +428,7 @@ npx tsc --noEmit             # frontend typecheck
 ## Project Structure
 
 ```
-Typr/
+Onyx/
 ├── index.html                  # single-page settings UI
 ├── src/                        # frontend
 │   ├── main.ts                 # UI wiring and settings
@@ -481,7 +482,7 @@ Where your audio and text go depends on which engine you choose, so it is worth 
 - The **Groq Cloud** engine uploads your recorded audio to Groq for transcription.
 - **AI cleanup** sends the transcribed text to Groq, whichever engine produced it.
 
-**Local storage** — history, dictionary, snippets, and settings stay on disk. Correction observation and pending suggestions stay local. Confirmed dictionary spellings, aliases and notes automatically accompany existing Groq/AI requests. Typr has no analytics, no telemetry, and no account.
+**Local storage** — history, dictionary, snippets, and settings stay on disk. Correction observation and pending suggestions stay local. Confirmed dictionary spellings, aliases and notes automatically accompany existing Groq/AI requests. Onyx has no analytics, no telemetry, and no account.
 
 **Window titles are never recorded.** Auto context detection reads the focused application to choose a writing style, but the debug log stores only the process name, window class, and resulting category — never the title of the window you are typing into.
 
@@ -490,19 +491,19 @@ Where your audio and text go depends on which engine you choose, so it is worth 
 ## Troubleshooting
 
 **Nothing happens when I press the hotkey.**
-Another application may already own that combination — Windows gives it to whoever registered first. Typr keeps your previous hotkey and tells you when a binding fails, so check Recording for a status message and try a different combination.
+Another application may already own that combination — Windows gives it to whoever registered first. Onyx keeps your previous hotkey and tells you when a binding fails, so check Recording for a status message and try a different combination.
 
 **Local transcription does nothing.**
 A Whisper model has to be downloaded first, from the Engine tab. Without one there is nothing to transcribe with.
 
 **Local transcription is slow.**
-Whisper is slower on CPU, especially with larger models. For NVIDIA acceleration, download GPU support in Engine settings and keep your NVIDIA driver current. Parakeet and Nemotron are alternatives optimized for local CPU use.
+Whisper is slower on CPU, especially with larger models. For NVIDIA acceleration, download GPU support in Engine settings and keep your NVIDIA driver current. Parakeet and Cohere select available Vulkan acceleration automatically on Windows x64 and fall back to CPU; performance depends on model and hardware.
 
 **Cloud transcription fails or retries.**
 Check the API key in Engine, and that you have network access. Groq's free tier is rate-limited per minute — rapid back-to-back dictations can hit that ceiling, which shows up as a retry rather than an error.
 
 **AI cleanup seems to do nothing.**
-First check it has a key: **AI** tab → **Groq API key**. Without one, AI cleanup cannot run at all — Typr falls back to standard cleanup so your dictation is never lost, and shows a yellow warning on the AI tab saying so. It is also off by default; when off, the settings beneath it are hidden and a note says so. If it is on, has a key, and output still looks unstyled, the guards may be rejecting the result and falling back to deterministic cleanup — the log records which.
+First check it has a key: **AI** tab → **Groq API key**. Without one, AI cleanup cannot run at all — Onyx falls back to standard cleanup so your dictation is never lost, and shows a yellow warning on the AI tab saying so. It is also off by default; when off, the settings beneath it are hidden and a note says so. If it is on, has a key, and output still looks unstyled, the guards may be rejecting the result and falling back to deterministic cleanup — the log records which.
 
 **My API key is rejected, or the key page looks nothing like the instructions.**
 Check you are on **`console.groq.com`** — **Groq** with a **Q**. `grok.com` is Elon Musk's Grok chatbot, an unrelated product, and its keys will not work here. Neither will an OpenAI/ChatGPT key. A valid Groq key starts with `gsk_`.
@@ -520,7 +521,7 @@ The model has to be downloaded from the Engine tab first — it is not bundled w
 Long recordings are split into overlapping pieces so no words are lost at the joins, and the overlap is normally removed automatically. Occasionally the model repeats a phrase within a single piece, which the AI cleanup pass strips if it is enabled.
 
 **A name is always transcribed wrong.**
-Add the preferred spelling to Dictionary first and enable AI cleanup for contextual spelling guidance. Recognition prompts are disabled in local and Groq Whisper to avoid the previously observed speech omissions; Parakeet/Nemotron do not support these hotwords. Optional aliases and context notes can help disambiguate. If you want an unconditional replacement, use a Snippet.
+Add the preferred spelling to Dictionary first and enable AI cleanup for contextual spelling guidance. Recognition prompts are disabled in local and Groq Whisper to avoid the previously observed speech omissions; current Parakeet GGUF models receive native vocabulary hints instead. Cohere receives vocabulary through optional AI cleanup. Optional aliases and context notes can help disambiguate. If you want an unconditional replacement, use a Snippet.
 
 ---
 

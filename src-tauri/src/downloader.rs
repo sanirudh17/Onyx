@@ -9,6 +9,60 @@ pub struct DownloadProgress {
     pub percent: f64,
 }
 
+/// Install a pinned artifact only after its complete size and SHA-256 match.
+/// Existing weights remain intact on a failed/interrupted download.
+pub async fn download_verified_model(app: AppHandle, url: &str, dest: &std::path::Path,
+    expected_bytes: u64, expected_sha256: &str) -> Result<(), String> {
+    use futures_util::StreamExt;
+    use sha2::{Digest, Sha256};
+    let parent = dest.parent().ok_or("Missing model directory")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    // Do not follow directory links into another app or model installation.
+    for ancestor in parent.ancestors() {
+        let metadata = std::fs::symlink_metadata(ancestor).map_err(|e| e.to_string())?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 { return Err("Linked model directories are not supported.".into()); }
+        }
+        if metadata.file_type().is_symlink() { return Err("Linked model directories are not supported.".into()); }
+    }
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let pending = parent.join(format!("download-{}-{nonce}.part", std::process::id()));
+    let result = async {
+        let response = reqwest::Client::builder().connect_timeout(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(3600)).build().map_err(|e| e.to_string())?
+            .get(url).send().await.map_err(|e| e.to_string())?.error_for_status().map_err(|e| e.to_string())?;
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&pending).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        let mut downloaded = 0u64;
+        let mut last_emit = std::time::Instant::now();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|e| e.to_string())?;
+            downloaded += chunk.len() as u64;
+            if downloaded > expected_bytes { return Err("Model download exceeded its verified size.".to_string()); }
+            file.write_all(&chunk).map_err(|e| e.to_string())?;
+            hash.update(&chunk);
+            if last_emit.elapsed() >= std::time::Duration::from_millis(100) {
+                last_emit = std::time::Instant::now();
+                let _ = app.emit("download-progress", DownloadProgress { downloaded, total: expected_bytes,
+                    percent: (downloaded as f64 / expected_bytes as f64 * 100.0).min(99.0) });
+            }
+        }
+        if downloaded != expected_bytes || format!("{:x}", hash.finalize()) != expected_sha256 {
+            return Err("Model verification failed. Existing model was preserved; please retry.".into());
+        }
+        file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
+        std::fs::rename(&pending, dest).map_err(|e| format!("Could not install verified model: {e}"))?;
+        let _ = app.emit("download-progress", DownloadProgress { downloaded, total: downloaded, percent: 100.0 });
+        Ok(())
+    }.await;
+    if result.is_err() { let _ = std::fs::remove_file(&pending); }
+    result
+}
+
 pub async fn download_model(
     app: AppHandle,
     url: &str,

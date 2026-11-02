@@ -10,12 +10,14 @@ process.chdir(root);
 const version = process.argv[2];
 assert.match(version ?? '', /^\d+\.\d+\.\d+$/, 'Provide an explicit release version');
 const tag = `v${version}`;
-const nsis = path.join(root, 'src-tauri/target/release/bundle/nsis');
-const msi = path.join(root, 'src-tauri/target/release/bundle/msi');
+const targetRoot = process.env.CARGO_TARGET_DIR || path.join(root, 'src-tauri/target');
+const candidate = process.argv.includes('--candidate');
+const nsis = path.join(targetRoot, 'release/bundle/nsis');
+const msi = path.join(targetRoot, 'release/bundle/msi');
 const paths = [
-  path.join(nsis, `Typr_${version}_x64-setup.exe`),
-  path.join(msi, `Typr_${version}_x64_en-US.msi`),
-  path.join(nsis, `Typr_${version}_x64-setup.exe.sig`),
+  path.join(nsis, `Onyx_${version}_x64-setup.exe`),
+  path.join(msi, `Onyx_${version}_x64_en-US.msi`),
+  path.join(nsis, `Onyx_${version}_x64-setup.exe.sig`),
   path.join(nsis, 'latest.json'),
   path.join(nsis, 'SHA256SUMS.txt'),
 ];
@@ -27,9 +29,11 @@ const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
 const lock = JSON.parse(fs.readFileSync('package-lock.json', 'utf8'));
 assert.equal(pkg.version, version); assert.equal(lock.version, version); assert.equal(lock.packages[''].version, version);
 for (const file of ['src-tauri/Cargo.toml', 'src-tauri/Cargo.lock']) assert.ok(fs.readFileSync(file, 'utf8').includes('name = '+JSON.stringify('typr')+'\nversion = '+JSON.stringify(version)) || fs.readFileSync(file, 'utf8').includes('name = '+JSON.stringify('typr')+'\r\nversion = '+JSON.stringify(version)), 'Rust version mismatch');
+if (!candidate) {
 assert.equal(shell('git', ['branch', '--show-current']), 'main');
 assert.equal(shell('git', ['rev-parse', 'HEAD']), shell('git', ['rev-parse', `${tag}^{commit}`]));
 assert.equal(shell('git', ['diff', '--name-only', 'HEAD']), '');
+}
 const notes = fs.readFileSync(`release-notes-${tag}.md`, 'utf8').trim();
 assert.doesNotMatch(notes, /[^\x00-\x7F]/);
 for (const file of paths) assert.ok(fs.statSync(file).size > 0, `Missing asset: ${file}`);
@@ -53,8 +57,9 @@ assert.equal(checksums.length, paths.length - 1);
 for (const file of paths.slice(0, -1)) {
   assert.ok(checksums.includes(`${digest(file)}  ${path.basename(file)}`), `Checksum mismatch: ${file}`);
 }
-console.log('Local release verified: main/tag, versions, installers, cryptographic signature, updater manifest, checksums, and icon-free notes.');
+console.log(candidate ? 'Local candidate verified: versions, installers, cryptographic signature, updater manifest, checksums and icon-free notes. Main/tag/publication are intentionally not checked.' : 'Local release verified: main/tag, versions, installers, cryptographic signature, updater manifest, checksums, and icon-free notes.');
 if (process.argv.includes('--remote')) {
+  assert.equal(candidate, false, 'Candidate verification cannot claim publication');
   // GitHub's tag endpoint excludes drafts; owner-visible release listing includes them.
   const release = JSON.parse(shell('gh', ['api', 'repos/sanirudh17/Typr/releases?per_page=100']))
     .find(release => release.tag_name === tag);

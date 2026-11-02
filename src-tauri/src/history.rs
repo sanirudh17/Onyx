@@ -71,7 +71,19 @@ impl History {
         let path = Self::config_path(app_dir);
         fs::create_dir_all(app_dir).map_err(|e| e.to_string())?;
         let json = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
-        fs::write(&path, json).map_err(|e| e.to_string())
+        use std::io::Write;
+        static NEXT_SAVE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let sequence=NEXT_SAVE.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let temporary=app_dir.join(format!(".history-{}-{sequence}.tmp",std::process::id()));
+        let result=(|| {
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&temporary).map_err(|e|e.to_string())?;
+            file.write_all(json.as_bytes()).map_err(|e|e.to_string())?;
+            file.sync_all().map_err(|e|e.to_string())?;
+            drop(file);
+            fs::rename(&temporary,&path).map_err(|e|e.to_string())
+        })();
+        if result.is_err() { let _=fs::remove_file(&temporary); }
+        result
     }
 
     pub fn add_item(&mut self, text: String, duration_secs: f32, app_dir: &PathBuf) -> Result<(), String> {
@@ -81,7 +93,9 @@ impl History {
             .unwrap()
             .as_secs();
         
-        let id = format!("tx_{}", timestamp);
+        static NEXT_ITEM: std::sync::atomic::AtomicU64=std::sync::atomic::AtomicU64::new(0);
+        let sequence=NEXT_ITEM.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
+        let id = format!("tx_{}_{}_{}", timestamp,std::process::id(),sequence);
         
         let item = TranscriptionItem {
             id,

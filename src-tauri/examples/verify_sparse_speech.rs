@@ -37,16 +37,16 @@ async fn main() -> Result<(), String> {
     let normalize = |s: &str| s.chars().filter(|c|c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     let result: Result<(),String> = async {
         let mut failures=Vec::new();
-        for engine in ["nemotron","parakeet","cloud"] {
+        for engine in ["cohere","parakeet","cloud"] {
             if engine=="cloud" && std::env::var("TYPR_LIVE_ASR_TEST").as_deref()!=Ok("1") {continue;}
-            let model=app_dir.join(if engine=="nemotron" {"nemotron-3.5-asr-streaming-0.6b-int8"} else {"parakeet-tdt-0.6b-v3-int8"});
+            let model=app_dir.join(if engine=="cohere" {"cohere-transcribe-03-2026-gguf"} else {"parakeet-tdt-0.6b-v3-int8"});
             if engine!="cloud" && !model.is_dir() { println!("SKIP {engine}: model unavailable");continue; }
           for (variant,audio) in [("legacy",&legacy),("candidate",&prepared)] {
             let mut padded=audio.clone(); padded.extend_from_slice(&[0.0;6400]);
             std::fs::write(&temp,audio_chunker::samples_to_wav_bytes(&padded,16000)?).map_err(|e|e.to_string())?;
             let start=std::time::Instant::now();
             let text=match engine {
-                "nemotron"=>typr_lib::transcribe_nemotron::transcribe_nemotron(&model,&temp).await?,
+                "cohere"=>typr_lib::transcribe_cohere::transcribe_cohere(&model,&temp).await?,
                 "parakeet"=>typr_lib::transcribe_parakeet::transcribe_parakeet(&model,&temp).await?,
                 _=>typr_lib::transcribe_groq::transcribe_groq(&settings.groq_api_key,&temp,"","accurate").await?,
             };

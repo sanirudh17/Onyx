@@ -1,3 +1,30 @@
+; Onyx is a rename of Typr: preserve app data and remove the old installation
+; through its own updater-aware uninstaller, never by deleting arbitrary folders.
+!macro NSIS_HOOK_PREINSTALL
+  ReadRegStr $0 SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Typr" "DisplayName"
+  ReadRegStr $1 SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Typr" "Publisher"
+  ReadRegStr $2 SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Typr" "MainBinaryName"
+  ${If} $0 == "Typr"
+  ${AndIf} $1 == "typr"
+  ${AndIf} $2 == "typr.exe"
+    !insertmacro CheckIfAppIsRunning "typr.exe" "Typr"
+    ReadRegStr $0 SHCTX "Software\Microsoft\Windows\CurrentVersion\Uninstall\Typr" "UninstallString"
+    ${If} $0 != ""
+      ClearErrors
+      ExecWait '$0 /S /UPDATE' $1
+      ${If} ${Errors}
+        Abort "Close Typr and run the Onyx installer again. The previous installation could not be updated."
+      ${EndIf}
+      ${If} $1 != 0
+        Abort "The previous Typr installation could not be updated. Run its uninstaller, keeping application data, then retry."
+      ${EndIf}
+      ; /UPDATE intentionally preserves the old startup entry; Onyx recreates it.
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Typr"
+    ${EndIf}
+  ${EndIf}
+  ClearErrors
+!macroend
+
 ; Older all-in-one builds installed these files directly under binaries.
 ; Delete only Typr's known legacy runtime files after the new CPU runtime is
 ; installed. The optional GPU runtime lives in app data and survives upgrades.

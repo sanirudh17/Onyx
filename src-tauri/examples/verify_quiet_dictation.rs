@@ -27,17 +27,17 @@ async fn main() -> Result<(), String> {
             audio::process_speech_audio_chain(&mut samples, 16000, audio::FIXED_INPUT_GAIN_DB);
             samples.extend_from_slice(&[0.0; 6400]);
             std::fs::write(&temporary, audio_chunker::samples_to_wav_bytes(&samples, 16000)?).map_err(|e|e.to_string())?;
-            for engine in ["nemotron", "parakeet", "cloud"] {
-                let model = app_dir.join(if engine == "nemotron" {"nemotron-3.5-asr-streaming-0.6b-int8"} else {"parakeet-tdt-0.6b-v3-int8"});
+            for engine in ["cohere", "parakeet", "cloud"] {
+                let model = app_dir.join(if engine == "cohere" {"cohere-transcribe-03-2026-gguf"} else {"parakeet-tdt-0.6b-v3-int8"});
                 if engine == "cloud" && std::env::var("TYPR_LIVE_ASR_TEST").as_deref() != Ok("1") {continue;}
                 if engine != "cloud" && !model.is_dir() { println!("SKIP {engine}: model not installed"); continue; }
                 if scale == 1.0 {
-                    if engine == "nemotron" {typr_lib::transcribe_nemotron::prewarm(&model)?;}
+                    if engine == "cohere" {typr_lib::transcribe_cohere::prewarm(&model)?;}
                     if engine == "parakeet" {typr_lib::transcribe_parakeet::prewarm(&model)?;}
                 }
                 let start = Instant::now();
                 let text = match engine {
-                    "nemotron" => typr_lib::transcribe_nemotron::transcribe_nemotron(&model, &temporary).await?,
+                    "cohere" => typr_lib::transcribe_cohere::transcribe_cohere(&model, &temporary).await?,
                     "parakeet" => typr_lib::transcribe_parakeet::transcribe_parakeet(&model, &temporary).await?,
                     _ => {
                         let settings = Settings::load(&app_dir);

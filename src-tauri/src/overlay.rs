@@ -6,6 +6,8 @@ use crate::recorder::RecordingState;
 
 static OVERLAY_READY: AtomicBool = AtomicBool::new(false);
 static WATCHDOG_RUNNING: AtomicBool = AtomicBool::new(false);
+static RECOVERY_QUEUED: AtomicBool = AtomicBool::new(false);
+static LAST_RECOVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static CURRENT_STATE: Mutex<(RecordingState, bool)> = Mutex::new((RecordingState::Ready, false));
 static PENDING_UPDATE: Mutex<Option<(RecordingState, bool)>> = Mutex::new(None);
 static LAST_HEARTBEAT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -15,8 +17,11 @@ fn clock_ms() -> u64 {
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64 + 1
 }
 pub fn heartbeat() { LAST_HEARTBEAT.store(clock_ms(), Ordering::SeqCst); }
+pub fn acknowledge_frame(visible: bool) {
+    let (state, show) = get_current_state();
+    if visible || !show || !is_active_state(&state) { heartbeat(); }
+}
 pub fn snapshot() -> serde_json::Value {
-    heartbeat();
     let (state, show) = get_current_state();
     serde_json::json!({"state": if !show { "ready" } else { match state {
         RecordingState::Ready => "ready", RecordingState::Recording => "recording",
@@ -25,6 +30,10 @@ pub fn snapshot() -> serde_json::Value {
 }
 
 fn heartbeat_stale(now: u64, last: u64) -> bool { now.saturating_sub(last) > 8_000 }
+
+fn recovery_due(now: u64, last_attempt: u64) -> bool {
+    last_attempt == 0 || now.saturating_sub(last_attempt) >= 12_000
+}
 
 fn overlay_position(origin: (i32, i32), size: (u32, u32), scale: f64) -> (f64, f64) {
     (origin.0 as f64 + (size.0 as f64 - 300.0 * scale) / 2.0,
@@ -171,18 +180,23 @@ fn start_watchdog_if_needed(app: &AppHandle) {
                         let _ = win.set_always_on_top(true);
                         reposition_overlay(&win);
                         let _ = win.show();
+                        let _ = win.unminimize();
+                        let pill_state = if state == RecordingState::Recording { "recording" } else { "processing" };
+                        let _ = win.eval(&format!("window.__setPillState && window.__setPillState('{}', {});", pill_state, WRITE_MODE.load(Ordering::SeqCst)));
                         !win.is_visible().unwrap_or(false)
                             || heartbeat_stale(clock_ms(), LAST_HEARTBEAT.load(Ordering::SeqCst))
                     }
                     None => true,
                 };
-                if needs_recreate {
+                if needs_recreate && recovery_due(clock_ms(), LAST_RECOVERY.load(Ordering::SeqCst))
+                    && !RECOVERY_QUEUED.swap(true, Ordering::SeqCst) {
                     let (curr_state, curr_show) = get_current_state();
                     if is_active_state(&curr_state) && curr_show {
+                        LAST_RECOVERY.store(clock_ms(), Ordering::SeqCst);
                         eprintln!("[Typr] Watchdog detected invisible/missing overlay, recreating");
                         heartbeat();
                         let main_handle = handle.clone();
-                        let _ = handle.run_on_main_thread(move || {
+                        if handle.run_on_main_thread(move || {
                             let (state, show) = get_current_state();
                             if is_active_state(&state) && show {
                                 if let Ok(new_win) = create_overlay_window(&main_handle) {
@@ -190,11 +204,16 @@ fn start_watchdog_if_needed(app: &AppHandle) {
                                     let _ = new_win.show();
                                 }
                             }
-                        });
-                    }
+                            RECOVERY_QUEUED.store(false, Ordering::SeqCst);
+                        }).is_err() { RECOVERY_QUEUED.store(false, Ordering::SeqCst); }
+                    } else { RECOVERY_QUEUED.store(false, Ordering::SeqCst); }
                 }
             }
             WATCHDOG_RUNNING.store(false, Ordering::SeqCst);
+            // A new recording may start between the exit check and releasing
+            // the watchdog flag. Make sure that session gets its own watcher.
+            let (state,show)=get_current_state();
+            if show && is_active_state(&state) { start_watchdog_if_needed(&handle); }
         });
     }
 }
@@ -253,6 +272,16 @@ pub fn update_overlay(app: &AppHandle, state: &RecordingState, show_pill: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovering_webviews_get_time_to_load_without_recreation_storms() {
+        assert!(recovery_due(1, 0));
+        assert!(!recovery_due(1_500, 1_000));
+        assert!(!recovery_due(12_999, 1_000));
+        assert!(recovery_due(13_000, 1_000));
+        let capability: serde_json::Value = serde_json::from_str(include_str!("../capabilities/overlay.json")).unwrap();
+        assert_eq!(capability["windows"], serde_json::json!(["overlay"]));
+        assert_eq!(capability["permissions"], serde_json::json!(["core:event:default"]));
+    }
     #[test]
     fn placement_respects_secondary_monitor_origin_and_dpi() {
         assert_eq!(overlay_position((-1920, 0), (1920, 1080), 1.0), (-1110.0, 920.0));

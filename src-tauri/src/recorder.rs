@@ -13,7 +13,6 @@ use crate::settings::Settings;
 use crate::transcribe_local;
 use crate::transcribe_groq;
 use crate::transcribe_parakeet;
-use crate::transcribe_nemotron;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum RecordingState {
@@ -52,13 +51,25 @@ pub struct Recorder {
     // Focused foreground app and window class captured at the moment recording begins.
     // Preserves the user's active window context even if focus shifts during speech or processing.
     session_context: Arc<Mutex<Option<(crate::context_detector::ForegroundApp, String)>>>,
-    // Live streaming session for Nemotron transducer to ingest and decode chunks during speech
-    nemotron_session: Arc<Mutex<Option<crate::transcribe_nemotron::NemotronLiveSession>>>,
+    // Optional buffered decoding for legacy Parakeet TDT exports
     parakeet_session: Arc<Mutex<Option<crate::transcribe_parakeet::ParakeetLiveSession>>>,
+    unified_session: Arc<Mutex<Option<crate::gguf_stream::Live>>>,
     review_saves: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     write_session: Arc<Mutex<Option<crate::write_mode::Session>>>,
     write_cancel: Arc<Mutex<Option<crate::write_mode::Cancellation>>>,
     write_recent: Arc<Mutex<Option<crate::write_mode::RecentEdit>>>,
+}
+
+struct Finalization {
+    raw_text: String,
+    duration_secs: f32,
+    capture_id: u128,
+    transcription_started_at: Instant,
+    session_context: Option<(crate::context_detector::ForegroundApp, String)>,
+    write_session: Option<crate::write_mode::Session>,
+    observation: Option<tokio::task::JoinHandle<Result<crate::selection::Observation, String>>>,
+    settings: Settings,
+    deliver: bool,
 }
 
 impl Recorder {
@@ -69,8 +80,8 @@ impl Recorder {
             audio_recorder: Arc::new(Mutex::new(AudioRecorder::new())),
             session_override: Arc::new(Mutex::new(None)),
             session_context: Arc::new(Mutex::new(None)),
-            nemotron_session: Arc::new(Mutex::new(None)),
             parakeet_session: Arc::new(Mutex::new(None)),
+            unified_session: Arc::new(Mutex::new(None)),
             review_saves: Arc::new(Mutex::new(Vec::new())),
             write_session: Arc::new(Mutex::new(None)),
             write_cancel: Arc::new(Mutex::new(None)),
@@ -140,9 +151,8 @@ impl Recorder {
         // Show recording UI only after an editable selection was accepted.
         // Unsupported terminal attempts must not flash a processing spinner.
         crate::overlay::set_write_mode(app, true);
-        let nemotron = app_dir.join(transcribe_nemotron::model_dir_name(&settings.nemotron_model));
         let parakeet = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));
-        if let Err(e) = self.start_recording(app, &settings.microphone, None, &settings.engine, Some(&nemotron), Some(&parakeet)) {
+        if let Err(e) = self.start_recording(app, &settings.microphone, None, &settings.engine, None, Some(&parakeet), Vec::new()) {
             self.reset_ready(app); return Err(e);
         }
         // Escape during model/session startup must not leave a cancelled mic running.
@@ -155,8 +165,8 @@ impl Recorder {
 
     fn abort_write_capture(&self, app: &AppHandle) {
         let _ = self.audio_recorder.lock().unwrap().stop_capture();
-        self.nemotron_session.lock().unwrap().take();
         self.parakeet_session.lock().unwrap().take();
+        self.unified_session.lock().unwrap().take();
         self.audio_recorder.lock().unwrap().clear_samples();
         self.session_override.lock().unwrap().take();
         self.session_context.lock().unwrap().take();
@@ -191,8 +201,9 @@ impl Recorder {
         mic_name: &str,
         session_override: Option<String>,
         engine: &str,
-        nemotron_model_dir: Option<&std::path::Path>,
+        _retired_model_dir: Option<&std::path::Path>,
         parakeet_model_dir: Option<&std::path::Path>,
+        recognition_terms: Vec<String>,
     ) -> Result<(), String> {
         crate::model_cache::note_activity();
         // Warm Chromium's accessibility provider while the user speaks. The
@@ -238,8 +249,8 @@ impl Recorder {
                 *state = RecordingState::Ready;
                 *self.session_override.lock().unwrap() = None;
                 *self.session_context.lock().unwrap() = None;
-                *self.nemotron_session.lock().unwrap() = None;
                 *self.parakeet_session.lock().unwrap() = None;
+                *self.unified_session.lock().unwrap() = None;
                 let _ = app.emit("recording-state", RecordingState::Ready);
                 update_overlay(app, &RecordingState::Ready, false);
                 return Err(e);
@@ -253,28 +264,15 @@ impl Recorder {
             }));
         }
 
-        // 3. If engine is Nemotron, initiate live streaming ingestion with NO state or recorder locks held
-        if engine == "nemotron" {
-            if let Some(model_dir) = nemotron_model_dir {
-                match crate::transcribe_nemotron::start_live_session(model_dir, self.audio_recorder.clone()) {
-                    Ok(session) => {
-                        *self.nemotron_session.lock().unwrap() = Some(session);
-                        println!("[Typr] Started Nemotron live streaming session");
-                    }
-                    Err(e) => {
-                        eprintln!("[Typr] Could not start Nemotron live streaming session: {}", e);
-                        *self.nemotron_session.lock().unwrap() = None;
-                    }
-                }
-            }
-        } else {
-            *self.nemotron_session.lock().unwrap() = None;
-        }
-
         *self.parakeet_session.lock().unwrap() = None;
-        // Keep the measured accuracy path as the default. Buffered streaming
-        // removes most post-stop work, but the reference clip has additional
-        // internal model omissions under chunk-local level normalization.
+        *self.unified_session.lock().unwrap() = None;
+        // Legacy TDT exports remain offline by default; native Unified streaming
+        // is a distinct model path. Start warming now so loading overlaps speech.
+        if engine == "parakeet" {
+            if let Some(model_dir)=parakeet_model_dir.map(std::path::Path::to_path_buf) {
+                crate::gguf_asr::request_prewarm(&model_dir);
+            }
+        }
         if engine == "parakeet" && std::env::var("TYPR_PARAKEET_BUFFERED").map(|v| v == "1").unwrap_or(false) {
             if let Some(model_dir) = parakeet_model_dir.filter(|dir|
                 dir.file_name().is_some_and(|name| name == transcribe_parakeet::model_dir_name("v3"))) {
@@ -284,6 +282,16 @@ impl Recorder {
                         println!("[Typr] Started Parakeet v3 buffered streaming session");
                     }
                     Err(e) => eprintln!("[Typr] Parakeet buffered start failed; retaining batch path: {e}"),
+                }
+            }
+        }
+
+        if engine == "parakeet" && !self.is_write_active() {
+            if let Some(directory) = parakeet_model_dir.filter(|dir| dir.file_name().is_some_and(|n|
+                n == transcribe_parakeet::model_dir_name("unified-en"))) {
+                match crate::gguf_stream::Live::start(directory, self.audio_recorder.clone(), recognition_terms) {
+                    Ok(live) => { *self.unified_session.lock().unwrap() = Some(live); }
+                    Err(error) => eprintln!("[Typr] Unified streaming unavailable; retaining batch path: {error}"),
                 }
             }
         }
@@ -330,6 +338,12 @@ impl Recorder {
         let effective_settings = if let Some(write) = &write_session { write.settings.clone() } else { apply_session_override(settings, session_override) };
         let settings = &effective_settings;
 
+        // Prepare observation while recognition/cleanup run. Accessibility
+        // providers must never add a visible delay after the pill completes.
+        let observation = if settings.learn_from_corrections && write_session.is_none() {
+            Some(tokio::task::spawn_blocking(crate::selection::prepare_observation))
+        } else { None };
+
         // Delimit this capture for stage logs and asynchronous comparison output.
         let capture_id = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default().as_nanos();
@@ -337,11 +351,12 @@ impl Recorder {
             "PERF capture={capture_id} release engine={} ai={} ai_model={}",
             settings.engine, settings.ai_enabled, settings.ai_model));
 
-        let temp_path = app_dir.join("temp_recording.wav");
+        let temp_path = app_dir.join(format!("capture-{capture_id}.wav"));
         let parakeet_model_dir = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));
-        let parakeet_live = settings.engine == "parakeet" && self.parakeet_session.lock().unwrap()
-            .as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir);
-        let mut wav_requested = settings.engine != "nemotron" && !parakeet_live;
+        let parakeet_live = settings.engine == "parakeet" && (self.parakeet_session.lock().unwrap()
+            .as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir)
+            || self.unified_session.lock().unwrap().as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir));
+        let mut wav_requested = !parakeet_live;
 
         // Release grace: keep capturing for 400ms after the stop request. The cpal stream is
         // NOT paused during this sleep (stop_and_save pauses it afterwards), so every sample
@@ -353,7 +368,7 @@ impl Recorder {
         // "Audio preprocessed" log line: ~1.0x means capture still ends mid-speech.
         tokio::time::sleep(Duration::from_millis(400)).await;
 
-        // Live Nemotron needs only the stopped raw buffer. Defer WAV preparation
+        // Buffered decoding needs only the stopped raw buffer. Defer WAV preparation
         // until we know whether a batch decode is necessary.
         let save_started_at = Instant::now();
         let save_result = {
@@ -413,8 +428,8 @@ impl Recorder {
                     _ => "No audio captured — check your microphone.",
                 };
                 notify_user(app, toast);
-                *self.nemotron_session.lock().unwrap() = None;
                 *self.parakeet_session.lock().unwrap() = None;
+                *self.unified_session.lock().unwrap() = None;
                 self.audio_recorder.lock().unwrap().clear_samples();
                 if wav_requested { let _ = std::fs::remove_file(&temp_path); }
                 self.reset_ready(app);
@@ -426,9 +441,9 @@ impl Recorder {
             save_started_at.elapsed().as_millis(), transcription_started_at.elapsed().as_millis()));
 
         // Transcribe
-        let prompt = {
+        let (prompt, recognition_terms) = {
             let dict = dictionary.lock().unwrap();
-            dict.engine_prompt(&settings.engine,settings.dictionary_cloud_hints)
+            (dict.engine_prompt(&settings.engine,settings.dictionary_cloud_hints), dict.recognition_terms())
         };
 
         let engine_started_at = Instant::now();
@@ -440,12 +455,23 @@ impl Recorder {
             "cloud" => {
                 transcribe_groq::transcribe_groq(&settings.groq_api_key, &temp_path, &prompt, &settings.cloud_model).await
             }
+            "cohere" => crate::transcribe_cohere::transcribe_cohere(
+                &app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model)), &temp_path).await,
             "parakeet" => {
                 let model_dir = parakeet_model_dir;
                 // No prompt: transducer models have no equivalent of Whisper's prompt window,
                 // so the dictionary bias the other two engines receive has nowhere to go here.
                 let session = self.parakeet_session.lock().unwrap().take();
-                let live_result = if let Some(session) = session.filter(|s| s.model_dir == model_dir) {
+                let unified = self.unified_session.lock().unwrap().take();
+                let live_result = if let Some(live) = unified.filter(|s| s.model_dir == model_dir) {
+                    let expected = self.audio_recorder.lock().unwrap().raw_sample_count();
+                    let result = tokio::task::spawn_blocking(move || live.finish(expected)).await
+                        .map_err(|e| format!("Unified streaming finish task failed: {e}")).and_then(|r| r);
+                    Some(result.map(|result| {
+                        crate::debug_log::log(app_dir, &format!("PERF capture={capture_id} parakeet_path=UnifiedStreaming fed_samples={} tail_decode_ms={}", result.fed_samples, result.tail_ms));
+                        transcribe_parakeet::ParakeetBufferedResult { text: result.text, completed_chunks: 0, tail_ms: result.tail_ms }
+                    }))
+                } else if let Some(session) = session.filter(|s| s.model_dir == model_dir) {
                     Some(tokio::task::spawn_blocking(move || session.finish()).await
                         .map_err(|e| format!("Parakeet finish task failed: {e}")).and_then(|result| result))
                 } else { None };
@@ -465,149 +491,8 @@ impl Recorder {
                                 wav_requested = true;
                                 self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app))?;
                             }
-                            transcribe_parakeet::transcribe_parakeet(&model_dir, &temp_path).await
+                            transcribe_parakeet::transcribe_with_vocabulary(&model_dir, &temp_path, &recognition_terms).await
                         }.await
-                    }
-                }
-            }
-            "nemotron" => {
-                let live_session = self.nemotron_session.lock().unwrap().take();
-                let compare = std::env::var("TYPR_NEMOTRON_COMPARE")
-                    .map(|v| v == "1").unwrap_or(false);
-                let batch_primary = duration_secs <= NEMOTRON_SHORT_CLIP_SECS
-                    && nemotron_batch_verify_enabled() && !compare;
-                let mut short_session = None;
-                let live_text = if let Some(session) = live_session {
-                    if batch_primary {
-                        // Join without decoding a tail we normally discard. Retain
-                        // the stream in case the processed-WAV decode fails.
-                        match session.pause() {
-                            Ok(session) => short_session = Some(session),
-                            Err(e) => eprintln!("[Typr] Nemotron worker failed: {e}; using batch"),
-                        }
-                        None
-                    } else {
-                        match session.finish() {
-                            Ok(text) if !text.trim().is_empty() => Some(text),
-                            Ok(_) => None,
-                            Err(e) => {
-                                eprintln!("[Typr] Nemotron live streaming error: {}, falling back to batch", e);
-                                None
-                            }
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                let live_wps = live_text
-                    .as_ref()
-                    .map(|t| t.split_whitespace().count() as f32 / duration_secs.max(0.1))
-                    .unwrap_or(0.0);
-                let path = nemotron_decode_path(duration_secs, live_text.is_some(),
-                    live_wps, nemotron_batch_verify_enabled());
-                crate::debug_log::log(app_dir, &format!(
-                    "PERF capture={capture_id} nemotron_path={path:?} live_wps={live_wps:.2} compare={compare}"));
-
-                let wav_result = if nemotron_needs_wav(path, compare) {
-                    wav_requested = true;
-                    let wav_started = Instant::now();
-                    let result = self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app));
-                    crate::debug_log::log(app_dir, &format!(
-                        "PERF capture={capture_id} wav_ms={} wav_saved={}",
-                        wav_started.elapsed().as_millis(), result.is_ok()));
-                    result
-                } else {
-                    self.audio_recorder.lock().unwrap().notify_capture_levels(app);
-                    crate::debug_log::log(app_dir, &format!(
-                        "PERF capture={capture_id} wav_ms=0 wav_saved=false"));
-                    Ok(())
-                };
-                match wav_result {
-                    Err(e) => Err(e),
-                    Ok(()) => {
-
-                        // Opt-in diagnostic (TYPR_NEMOTRON_COMPARE=1): decode the SAME processed WAV with
-                        // the batch path in the background and log both transcripts, so live-vs-batch
-                        // accuracy can be compared on real dictations. The pasted text is unaffected.
-                        // Note: the background decode takes the shared recognizer lock, so a dictation
-                        // started while it is still running can be delayed. Diagnostic use only.
-                        if let Some(ref live) = live_text {
-                            if background_nemotron_compare(compare, path) {
-                                let cmp_path = app_dir.join(format!("nemotron-compare-{capture_id}.wav"));
-                                if std::fs::copy(&temp_path, &cmp_path).is_ok() {
-                                    let model_dir = app_dir
-                                        .join(transcribe_nemotron::model_dir_name(&settings.nemotron_model));
-                                    let live_clone = live.clone();
-                                    let log_dir = app_dir.clone();
-                                    tokio::spawn(async move {
-                                        let batch = transcribe_nemotron::transcribe_nemotron(&model_dir, &cmp_path).await;
-                                        let _ = std::fs::remove_file(&cmp_path);
-                                        crate::debug_log::log(
-                                            &log_dir,
-                                            &format!("NEMOTRON COMPARE capture={capture_id} live: {:?} | batch: {:?}", live_clone, batch),
-                                        );
-                                    });
-                                }
-                            }
-                        }
-
-                        match path {
-                            NemotronDecodePath::BatchPrimary | NemotronDecodePath::BatchVerify => {
-                                let model_dir = app_dir
-                                    .join(transcribe_nemotron::model_dir_name(&settings.nemotron_model));
-                                if path == NemotronDecodePath::BatchVerify {
-                                    println!(
-                                        "[Typr] Nemotron live transcript sparse ({:.2} wps for {:.1}s), checking batch fallback",
-                                        live_wps, duration_secs
-                                    );
-                                } else {
-                                    println!(
-                                        "[Typr] Nemotron short dictation ({:.1}s): single batch decode instead of live + verify",
-                                        duration_secs
-                                    );
-                                }
-                                let mut batch = transcribe_nemotron::transcribe_nemotron(&model_dir, &temp_path).await;
-                                let mut live = live_text.unwrap_or_default();
-                                if compare {
-                                    crate::debug_log::log(app_dir, &format!(
-                                        "NEMOTRON COMPARE capture={capture_id} live: {live:?} | batch: {batch:?}"));
-                                }
-                                if !matches!(&batch, Ok(t) if !t.trim().is_empty()) {
-                                    if let Some(session) = short_session.take() {
-                                        match session.finish() {
-                                            Ok(text) => live = text,
-                                            Err(e) => eprintln!("[Typr] Nemotron recovery failed: {e}"),
-                                        }
-                                    }
-                                }
-                                // Total failure (batch empty AND live empty) pastes nothing — the
-                                // "second try nothing pasted" report. One retry: a transient
-                                // engine flake recovers, a deterministic empty costs one extra
-                                // decode on a dictation that already failed. Never retry when we
-                                // already hold a transcript — that would only add latency.
-                                if should_retry_empty_batch(
-                                    !matches!(&batch, Ok(t) if !t.trim().is_empty()),
-                                    live.trim().is_empty(),
-                                ) {
-                                    println!("[Typr] Nemotron decode came back empty, retrying batch once");
-                                    batch = transcribe_nemotron::transcribe_nemotron(&model_dir, &temp_path).await;
-                                }
-                                match (path, batch) {
-                                    // Batch is the primary decode: one pass over the whole clip, so
-                                    // take it unless it came back empty.
-                                    (NemotronDecodePath::BatchPrimary, Ok(batch_text))
-                                        if !batch_text.trim().is_empty() => Ok(batch_text),
-                                    // Verify: only take batch when it recovered more words.
-                                    (NemotronDecodePath::BatchVerify, Ok(batch_text))
-                                        if batch_text.split_whitespace().count()
-                                            > live.split_whitespace().count() => Ok(batch_text),
-                                    (_, Err(e)) if live.trim().is_empty() => Err(e),
-                                    _ => Ok(live),
-                                }
-                            }
-                            NemotronDecodePath::LiveOnly => Ok(live_text.unwrap_or_default()),
-                        }
                     }
                 }
             }
@@ -619,14 +504,33 @@ impl Recorder {
 
         // Join any unused worker after an engine/model change, BEFORE clearing
         // capture samples. Workers must never read the next session's buffer.
-        *self.nemotron_session.lock().unwrap() = None;
         *self.parakeet_session.lock().unwrap() = None;
+        *self.unified_session.lock().unwrap() = None;
+        // Preserve failed dictations before clearing capture memory. Write Mode
+        // commands remain ephemeral; normal recovery is bounded and local only.
+        let mut recovery_failed = false;
+        if transcribe_result.is_err() && write_session.is_none() {
+            let prepared = if wav_requested { Ok(()) } else {
+                self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app)).map(|_| ())
+            };
+            match prepared.and_then(|_| crate::recovery::retain(app_dir, &temp_path, capture_id)) {
+                Ok(()) => {
+                    notify_user(app, "Recognition failed. Your recording was saved; retry it from Home.");
+                    let _ = app.emit("recovery-updated", ());
+                }
+                Err(error) => {
+                    recovery_failed = true;
+                    crate::debug_log::log(app_dir, &format!("Recovery save failed: {error}; retained {temp_path:?}"));
+                    notify_user(app, "Recognition failed. The temporary recording was kept in app storage.");
+                }
+            }
+        }
         // The engine is done and live workers have been joined: release the
         // raw capture buffer instead of holding it until the next start().
         self.audio_recorder.lock().unwrap().clear_samples();
 
         // Cleanup temp file
-        if wav_requested { let _ = std::fs::remove_file(&temp_path); }
+        if !recovery_failed && temp_path.exists() { let _ = std::fs::remove_file(&temp_path); }
 
         // Keep the overlay in its "processing" state through dictionary replacement and the
         // AI cleanup pass below; we only reset to Ready just before pasting, so the spinner
@@ -641,6 +545,19 @@ impl Recorder {
             }
         };
 
+        self.finish_transcript(app, history, dictionary, app_dir, Finalization {
+            raw_text, duration_secs, capture_id, transcription_started_at,
+            session_context, write_session, observation, settings: settings.clone(), deliver: true,
+        }).await
+    }
+
+    async fn finish_transcript(&self, app: &AppHandle,
+        history: &Mutex<crate::history::History>, dictionary: &Mutex<Dictionary>,
+        app_dir: &PathBuf, job: Finalization,
+    ) -> Result<String, String> {
+        let Finalization { raw_text, duration_secs, capture_id, transcription_started_at,
+            session_context, write_session, mut observation, settings, deliver } = job;
+        let settings = &settings;
         // Punctuation/noise fragments are discarded, but an actual recognized
         // letter is meaningful even after a pause. Audio already passed the
         // capture's signal-based silence gate; duration cannot prove intent.
@@ -962,28 +879,32 @@ impl Recorder {
         // bullets are untouched.
         let final_text = final_text.trim_end().to_string();
 
-        // Hide the overlay before paste, but remain busy until history is saved.
-        // Otherwise Clear data could succeed and an in-flight paste would then
-        // put the old transcript straight back into the supposedly empty history.
+        // Keep the pill processing until the paste packet has been delivered.
+        // History is saved first; a blocked paste must not lose completed text.
         let processing_ms = transcription_started_at.elapsed().as_millis();
-        update_overlay(app, &RecordingState::Ready, false);
 
         // Auto-paste and record history
         if !final_text.is_empty() {
             self.learning.cancel(app);
-            let marker=if settings.learn_from_corrections {
-                match tokio::time::timeout(Duration::from_millis(600),tauri::async_runtime::spawn_blocking(crate::selection::prepare_observation)).await {
-                    Ok(Ok(Ok(marker))) => Some(marker),
-                    Ok(Ok(Err(error))) => { crate::debug_log::log(app_dir, &format!("LEARNING observer unavailable: {error}")); None },
-                    _ => { crate::debug_log::log(app_dir, "LEARNING observer unavailable: accessibility timeout"); None },
-                }
-            } else { None };
-            if let Err(e) = paste_text(&final_text) {
+            let marker=match observation.take().filter(|task|task.is_finished()) {
+                Some(task)=>match task.await {
+                    Ok(Ok(marker))=>Some(marker),
+                    Ok(Err(error))=>{crate::debug_log::log(app_dir,&format!("LEARNING observer unavailable: {error}"));None},
+                    Err(_)=>None,
+                },
+                None=>None,
+            };
+            if let Err(error)=history.lock().unwrap().add_item(final_text.clone(),duration_secs,app_dir) {
+                crate::debug_log::log(app_dir,&format!("History persistence failed: {error}"));
+                notify_user(app,"The transcript is available in History, but could not be saved to disk.");
+            }
+            let _ = app.emit("history-updated", ());
+            if deliver { if let Err(e) = paste_text(&final_text) {
+                notify_user(app,"Could not paste into this app. Your transcript is available in History.");
                 self.reset_ready(app);
                 return Err(e);
-            }
-            let _ = history.lock().unwrap().add_item(final_text.clone(), duration_secs, app_dir);
-            let _ = app.emit("history-updated", ());
+            }}
+            update_overlay(app, &RecordingState::Ready, false);
             let known={
                 let mut dict=dictionary.lock().unwrap();
                 let _=dict.record_hits(&final_text,app_dir);
@@ -1004,6 +925,55 @@ impl Recorder {
         Ok(final_text)
     }
 
+    /// Recovery is an explicit Home action. It uses the current engine and AI
+    /// mode, saves the result to History, and never pastes into a stale target.
+    pub async fn retry_recording(&self, app: &AppHandle, settings: &Settings,
+        history: &Mutex<crate::history::History>, dictionary: &Mutex<Dictionary>,
+        app_dir: &PathBuf, id: &str,
+    ) -> Result<String, String> {
+        let audio = crate::recovery::path(app_dir, id)?;
+        let reader = hound::WavReader::open(&audio).map_err(|e| e.to_string())?;
+        let duration_secs = reader.duration() as f32 / reader.spec().sample_rate.max(1) as f32;
+        drop(reader);
+        {
+            let mut state = self.state.lock().unwrap();
+            if *state != RecordingState::Ready { return Err("Finish the current recording first.".into()); }
+            *state = RecordingState::Transcribing;
+        }
+        let _ = app.emit("recording-state", RecordingState::Transcribing);
+        update_overlay(app, &RecordingState::Transcribing, true);
+        let started = Instant::now();
+        let result = async {
+            let (prompt, recognition_terms) = {
+                let dict = dictionary.lock().unwrap();
+                (dict.engine_prompt(&settings.engine, settings.dictionary_cloud_hints), dict.recognition_terms())
+            };
+            let raw_text = match settings.engine.as_str() {
+                "parakeet" => transcribe_parakeet::transcribe_with_vocabulary(
+                    &app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model)), &audio, &recognition_terms).await?,
+                "local" => transcribe_local::transcribe_local(app,
+                    &app_dir.join(transcribe_local::model_filename(&settings.whisper_model)), &audio, &prompt).await?,
+                "cloud" => transcribe_groq::transcribe_groq(&settings.groq_api_key, &audio, &prompt, &settings.cloud_model).await?,
+                "cohere" => crate::transcribe_cohere::transcribe_cohere(
+                    &app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model)), &audio).await?,
+                _ => return Err("Choose a supported engine in Engine settings before retrying.".into()),
+            };
+            self.finish_transcript(app, history, dictionary, app_dir, Finalization {
+                raw_text, duration_secs, capture_id: id.parse().map_err(|_| "Invalid recovery identifier")?,
+                transcription_started_at: started, session_context: None, write_session: None,
+                observation: None, settings: settings.clone(), deliver: false,
+            }).await
+        }.await;
+        if let Ok(text) = &result {
+            if crate::history::History::load(app_dir).items.first().is_some_and(|item| &item.text == text) {
+                let _ = crate::recovery::remove(app_dir, id);
+            }
+            let _ = app.emit("recovery-updated", ());
+        }
+        self.reset_ready(app);
+        result
+    }
+
     /// Reset the recorder to Ready and clear the processing overlay. Called once the
     /// stop-to-text pipeline finishes (or on transcription error), so the spinner clears
     /// only after the AI cleanup pass rather than ~1-2s before the paste lands.
@@ -1012,8 +982,8 @@ impl Recorder {
         crate::model_cache::note_activity();
         let mut state = self.state.lock().unwrap();
         *state = RecordingState::Ready;
-        *self.nemotron_session.lock().unwrap() = None;
         *self.parakeet_session.lock().unwrap() = None;
+        *self.unified_session.lock().unwrap() = None;
         self.write_session.lock().unwrap().take();
         self.write_cancel.lock().unwrap().take();
         crate::overlay::set_write_mode(app, false);
@@ -1086,74 +1056,8 @@ pub fn tokenize_words(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Which decode the Nemotron engine should use for a finished recording.
-///
-/// Live streaming pays off on long dictations — the audio is decoded while the user is
-/// still speaking, so only the tail flush remains at the hotkey release. On short clips
-/// that advantage is negligible, and decoding live *and then* batch to catch a dropped
-/// tail costs a second full pass (the "not instant any more" report). A single batch pass
-/// over the whole clip is cheaper than live-then-batch and has no live chunk-boundary
-/// seam to drop a word at, so short clips are decoded once, by batch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NemotronDecodePath {
-    /// Use the live transcript as-is (long, healthy live output).
-    LiveOnly,
-    /// Decode batch as well and keep it only when it recovered more words (long but sparse).
-    BatchVerify,
-    /// Decode batch once and prefer it unless it is empty (short clip, or no live text).
-    BatchPrimary,
-}
-
-/// Clip length up to which a single batch decode replaces live streaming.
-const NEMOTRON_SHORT_CLIP_SECS: f32 = 8.0;
-
-fn background_nemotron_compare(compare: bool, path: NemotronDecodePath) -> bool {
-    compare && path == NemotronDecodePath::LiveOnly
-}
-
-fn nemotron_needs_wav(path: NemotronDecodePath, compare: bool) -> bool {
-    compare || path != NemotronDecodePath::LiveOnly
-}
-
 fn review_audio_enabled() -> bool {
     std::env::var("TYPR_REVIEW_AUDIO").map(|v| v == "1").unwrap_or(false)
-}
-
-pub fn nemotron_decode_path(
-    duration_secs: f32,
-    live_available: bool,
-    live_wps: f32,
-    batch_verify_enabled: bool,
-) -> NemotronDecodePath {
-    if !live_available {
-        return NemotronDecodePath::BatchPrimary;
-    }
-    if !batch_verify_enabled {
-        return NemotronDecodePath::LiveOnly;
-    }
-    if duration_secs <= NEMOTRON_SHORT_CLIP_SECS {
-        return NemotronDecodePath::BatchPrimary;
-    }
-    if duration_secs > 5.0 && live_wps < 0.6 {
-        return NemotronDecodePath::BatchVerify;
-    }
-    NemotronDecodePath::LiveOnly
-}
-
-/// Escape hatch for the Nemotron tail trade-off: `TYPR_NEMOTRON_BATCH_VERIFY=0` restores
-/// the pure live-streaming path (fastest, and the behaviour before tail recovery existed).
-fn nemotron_batch_verify_enabled() -> bool {
-    std::env::var("TYPR_NEMOTRON_BATCH_VERIFY")
-        .map(|v| v != "0")
-        .unwrap_or(true)
-}
-
-/// Whether a second batch decode is worth attempting after a Nemotron decode round.
-/// Only when the round left us with nothing at all: retrying a total failure can rescue
-/// a transient engine flake, while retrying when we already hold a transcript would
-/// only add latency for no reason.
-fn should_retry_empty_batch(batch_empty: bool, live_empty: bool) -> bool {
-    batch_empty && live_empty
 }
 
 /// Whether an engine transcript is a hallucinated fragment rather than dictation.
@@ -1319,16 +1223,7 @@ pub fn apply_session_override(base: &Settings, session_override: Option<String>)
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn live_decode_skips_wav_but_batch_and_comparison_keep_it() {
-        use super::{nemotron_needs_wav, NemotronDecodePath::*};
-        assert!(!nemotron_needs_wav(LiveOnly, false));
-        for path in [LiveOnly, BatchPrimary, BatchVerify] {
-            assert!(nemotron_needs_wav(path, true));
-        }
-        assert!(nemotron_needs_wav(BatchPrimary, false));
-        assert!(nemotron_needs_wav(BatchVerify, false));
-    }
+
     use super::*;
 
     #[test]
@@ -1628,44 +1523,11 @@ mod tests {
         assert!(!is_hallucinated_fragment("This is a test", 3.0));
     }
 
-    #[test]
-    fn test_nemotron_decode_path_policy() {
-        use NemotronDecodePath::*;
-        // No live text (session failed or produced nothing) -> batch, as before.
-        assert_eq!(nemotron_decode_path(4.0, false, 0.0, true), BatchPrimary);
-        assert_eq!(nemotron_decode_path(40.0, false, 0.0, true), BatchPrimary);
-        // Short clip with live text -> ONE batch decode (not live + verify): the reported
-        // "no longer instant" regression was the second full decode on every short clip.
-        assert_eq!(nemotron_decode_path(4.0, true, 2.5, true), BatchPrimary);
-        assert_eq!(nemotron_decode_path(8.0, true, 2.5, true), BatchPrimary);
-        // Long, healthy live output -> keep the streaming result, no second decode.
-        assert_eq!(nemotron_decode_path(30.0, true, 2.5, true), LiveOnly);
-        // Long but sparse live output -> verify with batch and keep the richer transcript.
-        assert_eq!(nemotron_decode_path(30.0, true, 0.3, true), BatchVerify);
-        // Escape hatch: verification off restores pure live streaming everywhere.
-        assert_eq!(nemotron_decode_path(4.0, true, 2.5, false), LiveOnly);
-        assert_eq!(nemotron_decode_path(30.0, true, 0.3, false), LiveOnly);
-        // With verification off and no live text, batch is still the only option.
-        assert_eq!(nemotron_decode_path(30.0, false, 0.0, false), BatchPrimary);
-    }
 
-    #[test]
-    fn comparison_reuses_batch_when_the_main_path_already_decodes_it() {
-        assert!(background_nemotron_compare(true, NemotronDecodePath::LiveOnly));
-        assert!(!background_nemotron_compare(false, NemotronDecodePath::LiveOnly));
-        assert!(!background_nemotron_compare(true, NemotronDecodePath::BatchPrimary));
-        assert!(!background_nemotron_compare(true, NemotronDecodePath::BatchVerify));
-    }
 
-    #[test]
-    fn test_should_retry_empty_batch_only_on_total_failure() {
-        // Nothing from either decode: one retry is worth it.
-        assert!(should_retry_empty_batch(true, true));
-        // A transcript from either side: no retry, take what we have.
-        assert!(!should_retry_empty_batch(false, true));
-        assert!(!should_retry_empty_batch(true, false));
-        assert!(!should_retry_empty_batch(false, false));
-    }
+
+
+
 
     #[test]
     fn test_append_vocabulary_hints() {

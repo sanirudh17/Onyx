@@ -181,6 +181,24 @@ impl Dictionary {
         prompt
     }
 
+    /// Ranked recognition hints, not replacement mappings. Reserved recent
+    /// entries follow the same policy as the Whisper/cloud hotword budget.
+    pub fn recognition_terms(&self) -> Vec<String> {
+        let mut terms: Vec<String> = Vec::new();
+        let mut used = 0;
+        for term in crate::vocabulary::ranked(&self.entries, 64).into_iter()
+            .map(|entry| entry.canonical_term.as_str())
+            .chain(self.replacements.iter().map(|snippet| snippet.find.as_str())) {
+            let term = term.trim();
+            let cost = term.chars().count() + 2;
+            if term.is_empty() || used + cost > 500 || terms.iter().any(|known| known.eq_ignore_ascii_case(term)) { continue; }
+            terms.push(term.into());
+            used += cost;
+            if terms.len() == 64 { break; }
+        }
+        terms
+    }
+
     // --- Vocabulary Hints ---
 
     pub fn add_vocabulary_hint(&mut self, word: String, app_dir: &PathBuf) -> Result<(), String> {
@@ -451,6 +469,19 @@ fn preserve_case(matched: &str, replacement: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recognition_hints_never_send_aliases_or_snippet_payloads() {
+        let mut term = crate::vocabulary::Entry::manual("Veyrion".into());
+        term.aliases = vec!["very on".into()];
+        let mut disabled = crate::vocabulary::Entry::manual("RetiredName".into());
+        disabled.enabled = false;
+        let dictionary = Dictionary { entries: vec![term, disabled], replacements: vec![ReplacementEntry {
+            find: "personal email".into(), replace: "private@example.test".into(), case_sensitive: false,
+        }], ..Default::default() };
+        let terms = dictionary.recognition_terms();
+        assert_eq!(terms, ["Veyrion", "personal email"]);
+        assert!(!terms.iter().any(|term| term.contains('@') || term == "very on"));
+    }
     #[test]
     fn rich_dictionary_roundtrip_and_no_alias_replacement() {
         let dir=std::env::temp_dir().join(crate::vocabulary::new_id());

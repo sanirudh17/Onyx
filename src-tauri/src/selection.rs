@@ -38,6 +38,11 @@ fn copy_origin_allowed(owner_process: Option<u32>, target_process: u32) -> bool 
     owner_process == Some(target_process)
 }
 const TERMINAL_UNSUPPORTED: &str = "Write Mode isn't available in terminals. Select text in an editor to rewrite it.";
+fn legacy_text_is_editable(role: u32, state: u32) -> bool {
+    // MSAA text editors can lack UIA Value/TextEdit patterns. Static labels
+    // have a different role; protected/read-only/disabled text stays excluded.
+    role == 42 && state & (0x1 | 0x40 | 0x2000_0000) == 0
+}
 fn require_editor_surface(process_name: &str, window_class: &str, focused_class: &str) -> Result<(), String> {
     let class = focused_class.to_ascii_lowercase();
     if crate::context_detector::is_terminal_process(process_name)
@@ -51,6 +56,12 @@ fn require_editor_surface(process_name: &str, window_class: &str, focused_class:
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+    #[test]
+    fn legacy_editors_require_text_role_and_writable_unprotected_state() {
+        assert!(legacy_text_is_editable(42, 0));
+        assert!(!legacy_text_is_editable(41, 0));
+        for state in [1, 0x40, 0x2000_0000] { assert!(!legacy_text_is_editable(42, state)); }
+    }
     #[test]
     fn clipboard_capture_requires_same_owner_process() {
         assert!(!copy_origin_allowed(None, 42));
@@ -148,7 +159,7 @@ pub fn replace(
 }
 #[cfg(windows)]
 mod native {
-    use super::{require_editor_surface, Selection};
+    use super::{require_editor_surface, legacy_text_is_editable, Selection};
     use std::{
         thread::sleep,
         time::{Duration, Instant},
@@ -168,6 +179,7 @@ mod native {
                 DataExchange::*,
                 Memory::*,
                 Ole::*,
+                Variant::VARIANT,
             },
             UI::{
                 Accessibility::*,
@@ -251,14 +263,55 @@ mod native {
             let mut editable = false;
             // Chromium contenteditables can focus a child paragraph/text node.
             // Anchor the editable owner, not that changing descendant.
-            for _ in 0..8 {
-                let class = element.CurrentClassName().map_err(err)?.to_string();
-                require_editor_surface(&process_name, &window_class, &class)?;
-                if element.CurrentIsPassword().map_err(err)?.as_bool() {
-                    return Err("Password fields cannot be observed or rewritten.".into());
+            // AccessKit/GPUI may publish its editable nodes one render after
+            // the first UIA request activates accessibility. Retry that brief
+            // activation gap without walking into another app/the desktop.
+            for attempt in 0..3 {
+                if GetForegroundWindow() != window { return Err(CHANGED.into()); }
+                element = automation.GetFocusedElement().map_err(err)?;
+                for _ in 0..8 {
+                    if element.CurrentProcessId().map_err(err)? as u32 != process { break; }
+                    let class = element.CurrentClassName().map_err(err)?.to_string();
+                    require_editor_surface(&process_name, &window_class, &class)?;
+                    if element.CurrentIsPassword().map_err(err)?.as_bool() {
+                        return Err("Password fields cannot be observed or rewritten.".into());
+                    }
+                    if let Ok(legacy) = element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                        if legacy.CurrentState().is_ok_and(|state| state & 0x2000_0000 != 0) {
+                            return Err("Password fields cannot be observed or rewritten.".into());
+                        }
+                    }
+                    if element_is_editable(&element)? { editable = true; break; }
+                    match walker.GetParentElement(&element) {
+                        Ok(parent) => element = parent,
+                        Err(_) => break,
+                    }
                 }
-                if element_is_editable(&element)? { editable = true; break; }
-                element = walker.GetParentElement(&element).map_err(err)?;
+                if !editable {
+                    // Some AccessKit versions report the top-level window as
+                    // GetFocusedElement while its text editor correctly reports
+                    // HasKeyboardFocus. Accept only that positively focused edit
+                    // control in the same foreground process, never a sole but
+                    // unfocused editor elsewhere in the window.
+                    let focused_condition = automation.CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &VARIANT::from(true)).map_err(err)?;
+                    let edit_condition = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).map_err(err)?;
+                    let condition = automation.CreateAndCondition(&focused_condition, &edit_condition).map_err(err)?;
+                    if let Ok(root) = automation.ElementFromHandle(window) {
+                        if let Ok(candidate) = root.FindFirst(TreeScope_Descendants, &condition) {
+                            if candidate.CurrentProcessId().map_err(err)? as u32 == process
+                                && candidate.CurrentHasKeyboardFocus().map_err(err)?.as_bool()
+                                && element_is_editable(&candidate)? {
+                                if candidate.CurrentIsPassword().map_err(err)?.as_bool() {
+                                    return Err("Password fields cannot be observed or rewritten.".into());
+                                }
+                                element = candidate;
+                                editable = true;
+                            }
+                        }
+                    }
+                }
+                if editable { break; }
+                if attempt < 2 { sleep(Duration::from_millis(50)); }
             }
             if !editable { return Err("This app does not expose an editable text field.".into()); }
             let class = element.CurrentClassName().map_err(err)?.to_string();
@@ -322,6 +375,11 @@ mod native {
             if !element.CurrentIsEnabled().map_err(err)?.as_bool() { return Ok(false); }
             if let Ok(value) = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId) {
                 return Ok(!value.CurrentIsReadOnly().map_err(err)?.as_bool());
+            }
+            if let Ok(legacy) = element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId) {
+                if let (Ok(role), Ok(state)) = (legacy.CurrentRole(), legacy.CurrentState()) {
+                    if legacy_text_is_editable(role, state) { return Ok(true); }
+                }
             }
             if let Ok(text) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
                 if let Ok(range) = text.DocumentRange() {
@@ -393,12 +451,14 @@ mod native {
     }
     fn read_document(element: &IUIAutomationElement) -> Result<String,String> {
         unsafe {
-            let text = if let Ok(pattern) = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId) {
-                pattern.DocumentRange().map_err(err)?.GetText(MAX_DOCUMENT+1).map_err(err)?.to_string()
-            } else {
-                element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).map_err(err)?
-                    .CurrentValue().map_err(err)?.to_string()
-            };
+            let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                .and_then(|pattern| pattern.DocumentRange())
+                .and_then(|range| range.GetText(MAX_DOCUMENT+1))
+                .or_else(|_| element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                    .and_then(|value| value.CurrentValue()))
+                .or_else(|_| element.GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                    .and_then(|legacy| legacy.CurrentValue()))
+                .map_err(err)?.to_string();
             if text.len() > MAX_DOCUMENT as usize { return Err(CHANGED.into()); }
             Ok(text)
         }
@@ -437,13 +497,19 @@ mod native {
                 .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
                 .is_ok()
             {
-                let (text, anchor) = anchored_selection(&element, false)?;
-                if text.trim().is_empty() {
+                let selected = anchored_selection(&element, false);
+                if selected.as_ref().is_ok_and(|(text,_)| text.trim().is_empty()) {
                     if let Some(previous) = previous.filter(|last| last.target == target && last.anchor.is_some()) {
                         return select_previous(&element, previous, cancel);
                     }
                 }
-                (text, Some(anchor))
+                match selected {
+                    Ok((text, anchor)) if !text.trim().is_empty() => (text, Some(anchor)),
+                    // Some verified editable WebViews advertise TextPattern but
+                    // omit GetSelection. Use the existing owner-checked copy
+                    // bridge rather than rejecting the entire application.
+                    _ => (copy_selection(&target)?, None),
+                }
             } else {
                 (copy_selection(&target)?, None)
             }
@@ -713,9 +779,11 @@ mod native {
             }
         }
         if focused()?.2 != *target {
+            eprintln!("[Typr] Selection target changed before copy");
             return Err(CHANGED.into());
         }
         if !native_focus_matches(target) {
+            eprintln!("[Typr] Native editing focus changed before copy");
             return Err(CHANGED.into());
         }
         key_chord(enigo::Key::C)?;
@@ -741,6 +809,7 @@ mod native {
             };
             if !super::copy_origin_allowed(owner_process, target.process)
                 || !native_focus_matches(target) {
+                eprintln!("[Typr] Copied selection owner={owner_process:?}, expected={}, focus_matches={}", target.process, native_focus_matches(target));
                 // A different application copied something while Ctrl+C was in
                 // flight. Keep its newer clipboard rather than claiming ownership.
                 return Err(CHANGED.into());
@@ -771,7 +840,10 @@ mod native {
             }
         };
         saved.restore()?;
-        if focused()?.2 != *target { return Err(CHANGED.into()); }
+        if focused()?.2 != *target {
+            eprintln!("[Typr] Selection target changed after copy");
+            return Err(CHANGED.into());
+        }
         Ok(text)
     }
     fn paste_checked(
