@@ -213,7 +213,7 @@ Qwen is the bootstrap default. Fallback cleanup prefers another available family
 
 **General** — microphone selection; whether Onyx keeps running in the tray when you close the window; whether it starts on login.
 
-**Engine** — Local Whisper, Local Parakeet, or Groq Cloud. Whisper exposes model size and a download button; Parakeet exposes its variant (v3 multilingual or v2 English-only) and a download button; Cloud exposes your API key and the speed/accuracy choice.
+**Engine** - Local Whisper, Local Parakeet, Local Cohere, or Groq Cloud. Local engines expose their supported model choices and verified downloads; Cloud exposes your API key and speech-model choice.
 
 **AI** — the cleanup toggle, and everything it controls:
 - *Profile* — Cleanup, Prompt Mode, or Auto
@@ -252,41 +252,41 @@ Qwen is the bootstrap default. Fallback cleanup prefers another available family
 
 **You only have to do this once.** From 0.1.3 onward Onyx updates itself — see [Updating](#updating) below.
 
-### Step 2 — Pick your transcription engine
+### Step 2 - Pick your transcription engine
 
-Open the **Engine** tab and choose **one**. This is the most important choice, and it decides what you set up next:
+Open **Engine** and select one of the four engines:
 
-| Your situation | Choose | What it needs |
+| Engine | Recognition runs on | Setup |
 |---|---|---|
-| You have an **NVIDIA** graphics card | **Local Whisper** | A one-time model download (Step 3) |
-| **No NVIDIA card** (most laptops, AMD/Intel graphics) | **Local Parakeet** | A one-time model download (Step 3) |
-| You want the **fastest** results and don't mind audio going to a server | **Groq Cloud** | A free API key (Step 4) |
+| Local Parakeet | Automatic Vulkan GPU acceleration or CPU fallback | Download Unified English or multilingual TDT v3 |
+| Local Cohere | Automatic Vulkan GPU acceleration or CPU fallback | Download Cohere Transcribe |
+| Local Whisper | CPU or optional NVIDIA CUDA | Download a Whisper model; optionally download NVIDIA support |
+| Groq Cloud | The selected cloud provider | Supply an API key; audio is uploaded for recognition |
 
-Not sure whether you have an NVIDIA card? Press `Ctrl+Shift+Esc` to open Task Manager → **Performance** tab. If you see an entry starting with **NVIDIA**, choose Local Whisper. Otherwise choose Local Parakeet.
+All three local engines perform recognition on your computer. Optional AI cleanup
+and Write Mode are separate cloud features, even when recognition is local.
 
-Both local engines run entirely on your computer, and nothing you say leaves the machine.
+### Step 3 - Download a local model
 
-### Step 3 — Download a model (Local Whisper or Local Parakeet only)
+Each local engine needs its own model. A missing model is shown in Engine settings.
 
-**Neither local engine can transcribe anything until you do this.** Until a model is downloaded, pressing the hotkey produces nothing. Onyx shows a yellow warning on the Engine tab while a model is missing.
+**For Local Whisper:** select Turbo Q5, Turbo F16 or Large v3 Q5, then click
+**Download**. The available downloads range from 574 MB to 1.63 GB.
 
-**For Local Whisper:**
-1. On the **Engine** tab, make sure **Local Whisper** is selected.
-2. From **Model size**, pick **Large v3 Turbo · Multilingual (~574 MB)**, or a smaller model if your CPU needs it.
-3. Click **Download** and wait for the progress bar to finish. It only has to be done once.
+**For Local Parakeet:** select **Unified English** (731 MB) or **TDT v3 - 25
+languages** (740 MB), then click **Download** and wait for verification.
 
-**For Local Parakeet:**
-1. On the **Engine** tab, make sure **Local Parakeet** is selected.
-2. Choose **Unified · English** or **TDT v3 · 25 languages**.
-3. Click **Download** (about 731–740 MB) and wait for its checksum verification to finish.
+**For Local Cohere:** select **Cohere Transcribe 03-2026 Q8** (2.41 GB), then click
+**Download**. Allow preparation to finish before beginning dictation.
 
-Models are saved to `%APPDATA%\com.typr.app\`. Paste that path into the File Explorer address bar to see them.
+Models are stored in `%APPDATA%\com.typr.app\`. This legacy profile identifier is
+retained intentionally so existing installations keep their data.
 
-**Skip to Step 5 if you chose a local engine and don't want AI cleanup.** You are done setting up.
+Skip to Step 5 if you use a local engine without AI cleanup or Write Mode.
 
 ### Step 4 — Get a Groq API key (only for Cloud transcription or AI cleanup)
 
-A key is needed for **exactly two optional things**: the **Groq Cloud** engine, and the optional **AI cleanup** pass. If you are using a local engine with AI cleanup off, you do not need a key at all and can skip this step.
+A key is needed for the optional cloud features: the **Groq Cloud** engine, and the optional **AI cleanup** pass. If you are using a local engine with AI cleanup off, you do not need a key at all and can skip this step.
 
 > ### ⚠️ Groq, not Grok
 > The site is **`console.groq.com`** — **Groq** with a **Q**, an AI inference company.
@@ -339,7 +339,7 @@ You can check whenever you like from **General → Updates**. A failed check on 
 >
 > **On 0.1.2?** You can update from inside the app, but 0.1.2 has no title-bar message — it only shows the new version under **General → Updates**, so you have to look. From 0.1.3 on, Onyx comes and tells you.
 
-Version 0.4.0 includes the CPU runtime in the small installer. For optional NVIDIA support, open **Engine**, choose **NVIDIA GPU** under **Whisper processing**, then click **Download NVIDIA support**. The pinned, checksum-verified download is about 685 MB and occupies about 1.2 GB after extraction; it is reused across app updates. Use **Delete NVIDIA support** to reclaim that space and return Whisper to CPU. Speech models are separate downloads.
+This release includes the CPU runtime in the small installer. For optional NVIDIA support, open **Engine**, choose **NVIDIA GPU** under **Whisper processing**, then click **Download NVIDIA support**. The pinned, checksum-verified download is about 685 MB and occupies about 1.2 GB after extraction; it is reused across app updates. Use **Delete NVIDIA support** to reclaim that space and return Whisper to CPU. Speech models are separate downloads.
 
 ---
 
@@ -546,13 +546,13 @@ First check it has a key: **AI** tab → **Groq API key**. Without one, AI clean
 Check you are on **`console.groq.com`** — **Groq** with a **Q**. `grok.com` is Elon Musk's Grok chatbot, an unrelated product, and its keys will not work here. Neither will an OpenAI/ChatGPT key. A valid Groq key starts with `gsk_`.
 
 **I downloaded a model but dictation still does nothing.**
-Confirm the engine you selected is the one you downloaded for — the Whisper and Parakeet models are separate downloads, and selecting the other engine will report its own model as missing. The Engine tab shows a yellow warning whenever the selected engine has no model.
+Confirm the engine you selected is the one you downloaded for — Whisper, Parakeet and Cohere use separate model downloads, and selecting the other engine will report its own model as missing. The Engine tab shows a yellow warning whenever the selected engine has no model.
 
 **Auto mode picks the wrong style.**
 Add an App context rule under **AI → Advanced**. Leave the app blank and set only a title filter to match a website in any browser.
 
 **Parakeet transcription fails to start.**
-The model has to be downloaded from the Engine tab first — it is not bundled with the installer. Parakeet also needs a CPU with AVX support (Intel 6th generation / Skylake or the AMD equivalent, or newer).
+Download the selected model in Engine settings and allow its preparation to finish. Windows x64 uses available Vulkan acceleration with CPU fallback. The bundled GGUF runtime uses AVX2/FMA/F16C settings; older CPUs have not been validated.
 
 **A long Parakeet dictation repeats a phrase.**
 Long recordings are split into overlapping pieces so no words are lost at the joins, and the overlap is normally removed automatically. Occasionally the model repeats a phrase within a single piece, which the AI cleanup pass strips if it is enabled.
@@ -566,4 +566,6 @@ Add the preferred spelling to Dictionary first and enable AI cleanup for context
 
 [MIT](LICENSE) © 2026 Sanirudh (sanirudh17)
 
-Built on [Tauri](https://tauri.app), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [OpenAI Whisper](https://github.com/openai/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0, NVIDIA Open Model License). Cloud transcription and AI cleanup are served by [Groq](https://groq.com).
+Built on [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), [Tauri](https://tauri.app), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [OpenAI Whisper](https://github.com/openai/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (CC-BY-4.0, NVIDIA Open Model License). Cloud transcription and AI cleanup are served by [Groq](https://groq.com).
+
+Current model licenses are listed in [Current local speech models](docs/CURRENT_LOCAL_MODELS.md), including Parakeet Unified English, Parakeet TDT v3 and Cohere Transcribe.
