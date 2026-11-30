@@ -10,7 +10,7 @@
       html:not([data-ui-ready="true"]) #app { visibility: hidden; }
       html:not([data-ui-ready="true"])::after {
         content: "Loading Onyx…"; position: fixed; inset: 0; display: grid;
-        place-items: center; color: #b8b8be; font: 13px/1.5 system-ui, sans-serif;
+        place-items: center; color: #b8b8be; font: 13px/1.5 "Geist", system-ui, sans-serif;
         pointer-events: none;
       }
       html[data-theme="light"]:not([data-ui-ready="true"])::after { color: #555b66; }
@@ -34,6 +34,7 @@
     <title>Onyx</title>
     <link rel="icon" type="image/png" href="/src/sidebar-icon.png" />
     <link rel="stylesheet" href="/src/style.css" />
+    <link rel="stylesheet" href="/src/refresh.css" />
   </head>
   <body>
     <div id="app">
@@ -73,123 +74,99 @@
             <span id="status-text">Ready</span>
           </div>
         </div>
-        <nav id="sidebar-nav">
-          <a class="nav-item active" data-section="home">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 7L8 2.5 13.5 7v6.5a1 1 0 01-1 1h-9a1 1 0 01-1-1V7z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M6 14V9.5h4V14" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <span class="nav-label">Home</span>
-          </a>
-          <a class="nav-item" data-section="general">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <circle cx="8" cy="8" r="6.5" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M8 5v3l2 1.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span class="nav-label">General</span>
-          </a>
-          <a class="nav-item" data-section="engine">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M2.5 8h3l1.5-3 2 6 1.5-3h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span class="nav-label">Engine</span>
-          </a>
-          <a class="nav-item" data-section="ai">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M8 2l1.5 3.5L13 7l-3.5 1.5L8 12l-1.5-3.5L3 7l3.5-1.5L8 2z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-            </svg>
-            <span class="nav-label">AI</span>
-          </a>
-          <a class="nav-item" data-section="commands">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <rect x="2" y="3" width="12" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M4.5 6.5L6.5 8l-2 1.5M8.5 9.5h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-            <span class="nav-label">Commands</span>
-          </a>
-          <a class="nav-item" data-section="recording">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <rect x="6" y="2.5" width="4" height="7" rx="2" stroke="currentColor" stroke-width="1.2"/>
-              <path d="M4 8.5a4 4 0 008 0M8 12.5v1.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <span class="nav-label">Recording</span>
-          </a>
-
-          <a class="nav-item" data-section="dictionary">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M3 2.5h8.5a1 1 0 011 1v9a1 1 0 01-1 1H3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-              <path d="M3 2.5v11M3 11h8.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-              <path d="M6 6h4M6 8.5h2.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <span class="nav-label">Dictionary</span>
-          </a>
-          <a class="nav-item" data-section="snippets">
-            <svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M3.5 2.5h6l3 3v8a1 1 0 01-1 1h-8a1 1 0 01-1-1V3.5a1 1 0 011-1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M9.5 2.5v3h3" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-              <path d="M5.5 7.5h5M5.5 10h3" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-            </svg>
-            <span class="nav-label">Snippets</span>
-          </a>
+        <nav id="sidebar-nav" aria-label="Pages">
+          <span class="nav-marker" aria-hidden="true"></span>
+          <a class="nav-item active" data-section="home" href="#" title="Home"><span class="nav-icon" data-icon="Home01Icon"></span><span class="nav-label">Home</span></a>
+          <a class="nav-item" data-section="history" href="#" title="History"><span class="nav-icon" data-icon="Clock01Icon"></span><span class="nav-label">History</span></a>
+          <a class="nav-item" data-section="insights" href="#" title="Insights"><span class="nav-icon" data-icon="ChartLineData01Icon"></span><span class="nav-label">Insights</span></a>
+          <div class="nav-divider" role="separator"></div>
+          <a class="nav-item" data-section="dictionary" href="#" title="Dictionary"><span class="nav-icon" data-icon="Book02Icon"></span><span class="nav-label">Dictionary</span></a>
+          <a class="nav-item" data-section="snippets" href="#" title="Snippets"><span class="nav-icon" data-icon="QuoteDownIcon"></span><span class="nav-label">Snippets</span></a>
+          <div class="nav-spacer"></div>
+          <a class="nav-item" data-section="settings" href="#" title="Settings"><span class="nav-icon" data-icon="Settings01Icon"></span><span class="nav-label">Settings</span></a>
         </nav>
         <div class="sidebar-footer">
           <button id="collapse-btn" type="button" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true">
-            <svg class="collapse-icon" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d="M9.5 4L5.5 8l4 4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
+            <span class="nav-icon collapse-icon" data-icon="SidebarLeftIcon"></span>
             <span class="nav-label">Collapse</span>
           </button>
         </div>
       </aside>
 
       <main id="content">
-        <section id="section-home" class="content-section active">
+        <section id="section-home" class="content-section active" aria-labelledby="home-title">
           <div class="section-header">
-            <h2 class="section-title">Home</h2>
-            <p class="section-desc">Your transcription history and statistics</p>
+            <h2 class="section-title page-title" id="home-title">Good to see you</h2>
+            <p class="section-desc" id="home-hint">Press <kbd id="home-hotkey">Ctrl+Shift+Space</kbd> in any app to start dictating.</p>
           </div>
           <div id="recovery-recordings" class="hidden" role="region" aria-label="Recordings awaiting recovery"></div>
-          
-          <div class="dashboard-stats">
-            <div class="stat-card">
-              <span class="stat-label">Total Transcriptions</span>
+          <div class="dashboard-stats" role="list">
+            <div class="stat-card" role="listitem">
+              <span class="stat-label">Dictations</span>
               <span class="stat-value" id="stat-count">—</span>
-              <span class="stat-hint">Recordings saved</span>
             </div>
-            <div class="stat-card">
-              <span class="stat-label">Total Words</span>
+            <div class="stat-card" role="listitem">
+              <span class="stat-label">Words</span>
               <span class="stat-value" id="stat-words">—</span>
-              <span class="stat-hint">Words transcribed</span>
             </div>
-            <div class="stat-card">
-              <span class="stat-label">Average Speed</span>
+            <div class="stat-card" role="listitem">
+              <span class="stat-label">Words per minute</span>
               <span class="stat-value" id="stat-wpm">—</span>
-              <span class="stat-hint">Words per minute</span>
             </div>
           </div>
+          <div class="home-recent">
+            <div class="home-recent-header">
+              <h3 class="subsection-title">Recent</h3>
+              <button type="button" class="btn-ghost" id="home-view-all">All history<span class="nav-icon" data-icon="ArrowRight01Icon"></span></button>
+            </div>
+            <div id="home-recent-list" class="recent-list"></div>
+          </div>
+        </section>
 
-          <div class="history-container">
-            <div class="history-header">
-              <div class="setting-label" style="margin-bottom: 0;">
-                <span class="label-text" style="font-size: 14px; font-weight: 600;">History</span>
-                <span class="label-hint">Recent transcriptions</span>
-              </div>
-              <div class="history-toolbar">
+        <section id="section-history" class="content-section" aria-labelledby="history-title">
+          <div class="section-header section-header-row">
+            <div>
+              <h2 class="section-title page-title" id="history-title">History</h2>
+              <p class="section-desc">Everything you dictated. Recordings are kept for 7 days so you can listen again.</p>
+            </div>
+            <div class="history-toolbar">
                 <span class="toolbar-label">Export as</span>
                 <div class="btn-cluster">
                   <button id="export-json-btn" class="btn-secondary">JSON</button>
                   <button id="export-md-btn" class="btn-secondary">Markdown</button>
                 </div>
               </div>
-            </div>
-            <input type="text" id="history-search" class="history-search-input" placeholder="Search transcriptions…" />
-            <div id="transcription-feed">
-              <!-- Feed items injected via JS -->
-            </div>
           </div>
+          <div class="history-search-wrap">
+            <span class="nav-icon search-icon" data-icon="SearchIcon"></span>
+            <input type="text" id="history-search" class="history-search-input" placeholder="Search transcriptions…" aria-label="Search transcriptions" />
+          </div>
+          <div id="transcription-feed"></div>
         </section>
 
-        <section id="section-general" class="content-section">
+        <section id="section-insights" class="content-section" aria-labelledby="insights-title">
+          <div class="section-header">
+            <h2 class="section-title page-title" id="insights-title">Insights</h2>
+            <p class="section-desc">How you use your voice with Onyx, from your local history.</p>
+          </div>
+          <div id="insights-root"></div>
+        </section>
+
+        <section id="section-settings" class="content-section" aria-labelledby="settings-title">
+          <div class="section-header">
+            <h2 class="section-title page-title" id="settings-title">Settings</h2>
+          </div>
+          <div class="settings-tabs" role="tablist" aria-label="Settings sections">
+            <span class="settings-tab-marker" aria-hidden="true"></span>
+            <button type="button" role="tab" class="settings-tab active" data-panel="general" aria-selected="true"><span class="nav-icon" data-icon="Settings02Icon"></span>General</button>
+            <button type="button" role="tab" class="settings-tab" data-panel="engine" aria-selected="false"><span class="nav-icon" data-icon="CpuIcon"></span>Engine</button>
+            <button type="button" role="tab" class="settings-tab" data-panel="ai" aria-selected="false"><span class="nav-icon" data-icon="AiMagicIcon"></span>AI</button>
+            <button type="button" role="tab" class="settings-tab" data-panel="commands" aria-selected="false"><span class="nav-icon" data-icon="CommandIcon"></span>Commands</button>
+            <button type="button" role="tab" class="settings-tab" data-panel="recording" aria-selected="false"><span class="nav-icon" data-icon="Mic01Icon"></span>Recording</button>
+            <button type="button" role="tab" class="settings-tab" data-panel="appearance" aria-selected="false"><span class="nav-icon" data-icon="PaintBrush01Icon"></span>Appearance</button>
+          </div>
+          <div class="settings-panels">
+        <section id="section-general" class="settings-panel active" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">General</h2>
             <p class="section-desc">Input device, and how Onyx runs on your system</p>
@@ -220,24 +197,6 @@
                   </div>
                 </div>
               </div>
-            </div>
-          </div>
-          <div class="settings-group">
-            <div class="group-title">Appearance</div>
-            <div class="settings-list">
-            <div class="setting-row">
-              <div class="setting-label">
-                <span class="label-text">Theme</span>
-                <span class="label-hint">System follows your Windows light / dark setting.</span>
-              </div>
-              <div class="setting-control">
-                <div class="toggle-group">
-                  <button id="theme-light" class="toggle-btn">Light</button>
-                  <button id="theme-dark" class="toggle-btn">Dark</button>
-                  <button id="theme-system" class="toggle-btn active">System</button>
-                </div>
-              </div>
-            </div>
             </div>
           </div>
           <div class="settings-group">
@@ -288,6 +247,18 @@
             <div class="settings-list">
               <div class="setting-row">
                 <div class="setting-label">
+                  <span class="label-text">Keep recordings</span>
+                  <span class="label-hint">Save each dictation's audio for 7 days so you can replay it in History.</span>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle-group" role="group" aria-label="Keep recordings">
+                    <button id="keep-recordings-off" class="toggle-btn">Off</button>
+                    <button id="keep-recordings-on" class="toggle-btn active">On</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label">
                   <span class="label-text">Clear local data</span>
                   <span class="label-hint" id="clear-data-status">Remove transcription history, logs, and saved recordings.</span>
                 </div>
@@ -302,7 +273,7 @@
           </div>
         </section>
 
-        <section id="section-engine" class="content-section">
+        <section id="section-engine" class="settings-panel" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">Engine</h2>
             <p class="section-desc">Choose your transcription backend</p>
@@ -423,7 +394,7 @@
           <p id="engine-setup-note" class="settings-warning-note hidden"></p>
         </section>
 
-        <section id="section-ai" class="content-section">
+        <section id="section-ai" class="settings-panel" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">AI</h2>
             <p class="section-desc">Optional AI cleanup of your transcripts</p>
@@ -736,7 +707,7 @@
           </div>
         </section>
 
-        <section id="section-commands" class="content-section">
+        <section id="section-commands" class="settings-panel" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">Commands</h2>
             <p class="section-desc">Phrases you can speak mid-dictation to format text</p>
@@ -786,7 +757,7 @@
           </div>
         </section>
 
-        <section id="section-recording" class="content-section">
+        <section id="section-recording" class="settings-panel" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">Recording</h2>
             <p class="section-desc">How you start and stop dictation</p>
@@ -936,6 +907,46 @@
 
 
 
+
+        <section id="section-appearance" class="settings-panel" role="tabpanel">
+            <div class="section-header">
+              <h2 class="section-title">Appearance</h2>
+              <p class="section-desc">How the Onyx window looks</p>
+            </div>
+            <div class="settings-group">
+            <div class="group-title">Window</div>
+            <div class="settings-list">
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="label-text">Theme</span>
+                <span class="label-hint">System follows your Windows light / dark setting.</span>
+              </div>
+              <div class="setting-control">
+                <div class="toggle-group">
+                  <button id="theme-light" class="toggle-btn">Light</button>
+                  <button id="theme-dark" class="toggle-btn">Dark</button>
+                  <button id="theme-system" class="toggle-btn active">System</button>
+                </div>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="label-text">Acrylic</span>
+                <span class="label-hint">See your desktop softly through the window. Turn off for a solid background.</span>
+              </div>
+              <div class="setting-control">
+                <div class="toggle-group" role="group" aria-label="Acrylic">
+                  <button id="acrylic-off" class="toggle-btn">Off</button>
+                  <button id="acrylic-on" class="toggle-btn active">On</button>
+                </div>
+              </div>
+            </div>
+            </div>
+          </div>
+          
+          </section>
+          </div>
+        </section>
 
         <section id="section-dictionary" class="content-section">
           <div class="section-header">

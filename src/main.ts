@@ -1,3 +1,4 @@
+import { audioIds, refreshAudioIds, playButton, moveNavMarker, syncSettingsMarker } from "./refresh";
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
@@ -55,6 +56,8 @@ interface Settings {
   mediaWhileDictating: string;
   localModel: string;
   pasteLastEnabled: boolean;
+  acrylic?: boolean;
+  keepRecordings?: boolean;
   skipLongPauses: boolean;
   writeProvider: string;
   writeGeminiModel: string;
@@ -401,13 +404,53 @@ navItems.forEach((item) => {
     secondaryCapture.clearStatus();
     writeCapture.clearStatus();
     resetAiCatalogStatus();
-    navItems.forEach((n) => n.classList.remove("active"));
-    sections.forEach((s) => s.classList.remove("active"));
-    item.classList.add("active");
-    document.getElementById(`section-${target}`)?.classList.add("active");
-    if (target === "ai" || target === "recording") void refreshAiModels();
+    showPage(target || "home");
   });
 });
+
+const SETTINGS_PANELS = ["general", "engine", "ai", "commands", "recording", "appearance"];
+/** Show an app page (or a Settings panel by name). */
+function showPage(target: string) {
+  if (SETTINGS_PANELS.includes(target)) { showPage("settings"); showSettingsPanel(target); return; }
+  const next = document.getElementById(`section-${target}`);
+  if (!next) return;
+  navItems.forEach((n) => n.classList.toggle("active", n.getAttribute("data-section") === target));
+  sections.forEach((s) => { if (s !== next) s.classList.remove("active", "page-enter"); });
+  if (!next.classList.contains("active")) {
+    next.classList.add("active", "page-enter");
+    next.addEventListener("animationend", () => next.classList.remove("page-enter"), { once: true });
+  }
+  moveNavMarker();
+  if (target === "settings") syncSettingsMarker();
+}
+function showSettingsPanel(panel: string) {
+  document.querySelectorAll<HTMLElement>(".settings-tab").forEach((tab) => {
+    const on = tab.dataset.panel === panel;
+    tab.classList.toggle("active", on);
+    tab.setAttribute("aria-selected", String(on));
+    tab.tabIndex = on ? 0 : -1;
+  });
+  document.querySelectorAll<HTMLElement>(".settings-panel").forEach((p) => {
+    const on = p.id === `section-${panel}`;
+    if (on && !p.classList.contains("active")) {
+      p.classList.add("active", "page-enter");
+      p.addEventListener("animationend", () => p.classList.remove("page-enter"), { once: true });
+    } else if (!on) p.classList.remove("active", "page-enter");
+  });
+  syncSettingsMarker();
+  if (panel === "ai" || panel === "recording") void refreshAiModels();
+}
+document.querySelectorAll<HTMLElement>(".settings-tab").forEach((tab, index, all) => {
+  tab.addEventListener("click", () => showSettingsPanel(tab.dataset.panel || "general"));
+  tab.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const next = all[(index + (e.key === "ArrowRight" ? 1 : all.length - 1)) % all.length];
+    next.focus(); next.click();
+  });
+});
+document.getElementById("home-view-all")?.addEventListener("click", () => showPage("history"));
+window.addEventListener("onyx:show-page", (e) => showPage((e as CustomEvent<string>).detail));
 
 // Window drag & controls — titlebar and sidebar empty space
 const titlebar = document.getElementById("titlebar")!;
@@ -570,6 +613,8 @@ async function loadSettings() {
   setAiEditing(currentSettings.aiEditing || "clean");
   setMediaMode(currentSettings.mediaWhileDictating || "pause");
   setPasteLast(currentSettings.pasteLastEnabled !== false);
+  setAcrylic(currentSettings.acrylic !== false);
+  setKeepRecordings(currentSettings.keepRecordings !== false);
   setSkipPauses(currentSettings.skipLongPauses !== false);
   setWriteProvider(currentSettings.writeProvider || "groq");
   renderPromptModel();
@@ -849,7 +894,7 @@ function setTheme(theme: string) {
   } catch {}
   const resolved = resolveTheme(t);
   document.documentElement.dataset.theme = resolved;
-  void syncMaterial(t, resolved === "light");
+  void syncMaterial(t, resolved === "light", currentSettings.acrylic !== false);
   themeLight.classList.toggle("active", t === "light");
   themeDark.classList.toggle("active", t === "dark");
   themeSystem.classList.toggle("active", t === "system");
@@ -864,7 +909,7 @@ function setTheme(theme: string) {
 window.matchMedia("(prefers-color-scheme: light)").addEventListener("change", (e) => {
   if ((currentSettings?.theme || THEME_DEFAULT) === "system") {
     document.documentElement.dataset.theme = e.matches ? "light" : "dark";
-    void syncMaterial("system", e.matches);
+    void syncMaterial("system", e.matches, currentSettings?.acrylic !== false);
     emit("theme-changed", { theme: "system", resolved: e.matches ? "light" : "dark" }).catch(() => {});
   }
 });
@@ -1417,6 +1462,23 @@ function setPasteLast(enabled: boolean) {
 }
 document.getElementById("paste-last-on")!.addEventListener("click", () => { setPasteLast(true); saveSettings(); });
 document.getElementById("paste-last-off")!.addEventListener("click", () => { setPasteLast(false); saveSettings(); });
+
+function setAcrylic(enabled: boolean) {
+  currentSettings.acrylic = enabled;
+  document.getElementById("acrylic-on")!.classList.toggle("active", enabled);
+  document.getElementById("acrylic-off")!.classList.toggle("active", !enabled);
+  const t = (currentSettings.theme || THEME_DEFAULT) as Theme;
+  void syncMaterial(t, resolveTheme(t) === "light", enabled);
+}
+document.getElementById("acrylic-on")!.addEventListener("click", () => { setAcrylic(true); saveSettings(); });
+document.getElementById("acrylic-off")!.addEventListener("click", () => { setAcrylic(false); saveSettings(); });
+function setKeepRecordings(enabled: boolean) {
+  currentSettings.keepRecordings = enabled;
+  document.getElementById("keep-recordings-on")!.classList.toggle("active", enabled);
+  document.getElementById("keep-recordings-off")!.classList.toggle("active", !enabled);
+}
+document.getElementById("keep-recordings-on")!.addEventListener("click", () => { setKeepRecordings(true); saveSettings(); });
+document.getElementById("keep-recordings-off")!.addEventListener("click", () => { setKeepRecordings(false); saveSettings(); });
 
 // Other apps' audio while dictating (pause / mute / lower / nothing).
 const mediaButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-media]")];
@@ -2168,7 +2230,9 @@ async function loadHistory(forceFetch = true) {
     if (generation !== historyLoadGeneration) return;
     cachedHistory = fetched;
     visibleHistoryCount = 50;
+    await refreshAudioIds();
   }
+  window.dispatchEvent(new CustomEvent("onyx:history", { detail: cachedHistory }));
 
   const history = cachedHistory;
 
@@ -2306,6 +2370,7 @@ async function loadHistory(forceFetch = true) {
         );
       };
 
+      if (audioIds.has(item.id)) actions.appendChild(playButton(item.id));
       actions.appendChild(copyBtn);
       actions.appendChild(editBtn);
       actions.appendChild(delBtn);
@@ -3032,7 +3097,7 @@ updateBannerDismiss.addEventListener("click", () => {
 // rather than happening behind a banner that has just vanished.
 updateBannerAction.addEventListener("click", () => {
   updateBanner.classList.add("hidden");
-  (document.querySelector('.nav-item[data-section="general"]') as HTMLElement | null)?.click();
+  showPage("general");
   runUpdateCheck(true);
 });
 

@@ -3,122 +3,68 @@
   <head>
     <meta charset="UTF-8" />
     <style>
+      @font-face { font-family: "Geist"; src: url("./assets/fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
       * { margin: 0; padding: 0; }
-      html, body {
-        background: transparent;
-        overflow: hidden;
-        user-select: none;
-        -webkit-user-select: none;
-      }
-      body {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        height: 100vh;
-      }
-      .pill {
+      html, body { background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
+      body { display: flex; align-items: center; justify-content: center; height: 100vh; }
+
+      /* The island: a dark rounded rectangle that holds the dot scope. */
+      .island {
+        --dot: 129, 140, 248;
         display: none;
         align-items: center;
         justify-content: center;
-        height: 32px;
-        padding: 0 14px;
-        border-radius: 16px;
-        background: rgba(8, 8, 8, 0.86);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
-        border: 1px solid rgba(255, 255, 255, 0.12);
-        box-shadow: 0 5px 18px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
-        transition: opacity 0.2s ease, transform 0.2s ease;
+        width: 116px;
+        height: 34px;
+        border-radius: 12px;
+        background: rgba(10, 10, 12, 0.9);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.3);
+        transform-origin: 50% 50%;
       }
-      .pill.recording {
-        display: flex;
-        animation: fadeIn 0.15s ease;
+      .island.visible { display: flex; animation: unfold 260ms cubic-bezier(0.16, 1, 0.3, 1); }
+      .island.leaving { display: flex; animation: fold 220ms cubic-bezier(0.7, 0, 0.84, 0) forwards; }
+      @keyframes unfold {
+        from { opacity: 0; transform: scale(0.72, 0.5); filter: blur(4px); }
+        to   { opacity: 1; transform: none; filter: none; }
       }
-      .pill.processing {
-        display: flex;
-        animation: fadeIn 0.15s ease;
+      @keyframes fold {
+        to { opacity: 0; transform: scale(0.8, 0.6); filter: blur(3px); }
       }
-      .pill.hidden {
-        opacity: 0;
-        transform: translateY(10px) scale(0.96);
-        pointer-events: none;
-      }
-      @keyframes fadeIn {
-        from { opacity: 0; transform: translateY(10px) scale(0.96); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
+      canvas { width: 96px; height: 20px; display: block; }
+
+      html[data-theme="light"] .island {
+        --dot: 79, 89, 196;
+        background: rgba(252, 252, 253, 0.94);
+        border-color: rgba(0, 0, 0, 0.1);
+        box-shadow: 0 8px 26px rgba(20, 24, 33, 0.16), 0 1px 3px rgba(20, 24, 33, 0.12);
       }
 
-      .waveform {
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 2px;
-        height: 18px;
-      }
-      .wave-bar {
-        width: 2px;
-        background: #7582e9;
-        border-radius: 1px;
-        transition: none; /* Crucial: remove CSS transition to prevent conflicts with JS requestAnimationFrame! */
-      }
-
-      .spinner {
-        width: 14px;
-        height: 14px;
-        border: 2px solid rgba(94, 106, 210, 0.25);
-        border-top-color: #7b8aed;
-        border-radius: 50%;
-        animation: spin 0.7s linear infinite;
-      }
-      .write-caption { display: none; position: absolute; top: calc(50% + 23px); max-width: 280px; padding: 5px 9px; border-radius: 6px; font: 12px/1.4 "IBM Plex Sans", system-ui, sans-serif; color: #f1f1f5; background: rgba(18, 18, 22, 0.94); text-align: center; }
+      .write-caption { display: none; position: absolute; top: calc(50% + 24px); max-width: 280px; padding: 5px 9px; border-radius: 8px; font: 12px/1.4 "Geist", system-ui, sans-serif; color: #f1f1f5; background: rgba(14, 14, 17, 0.94); text-align: center; }
       html[data-theme="light"] .write-caption { color: #242630; background: rgba(255, 255, 255, 0.96); }
-      /* Light theme (set from General → Appearance in the main window): the
-         dark glass pill would glare on a bright desktop, so it renders as a
-         bright pill with the same accent waveform. */
-      html[data-theme="light"] .pill {
-        background: rgba(255, 255, 255, 0.92);
-        border-color: rgba(0, 0, 0, 0.12);
-        box-shadow: 0 8px 32px rgba(20, 24, 33, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.6);
-      }
-      @keyframes spin {
-        to { transform: rotate(360deg); }
+
+      @media (prefers-reduced-motion: reduce) {
+        .island.visible, .island.leaving { animation: none; }
       }
     </style>
   </head>
   <body>
-    <div class="pill" id="pill">
-      <div class="waveform" id="waveform">
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-        <div class="wave-bar"></div>
-      </div>
-      <div class="spinner" id="spinner" style="display: none;"></div>
+    <div class="island" id="pill" role="status" aria-live="polite" aria-label="Onyx dictation">
+      <canvas id="scope" width="96" height="20"></canvas>
     </div>
     <script type="module">
-      const writeCaption = document.createElement("div");
-      writeCaption.className = "write-caption";
-      document.body.appendChild(writeCaption);
       import { invoke } from "@tauri-apps/api/core";
       import { emit, listen } from "@tauri-apps/api/event";
 
+      const writeCaption = document.createElement("div");
+      writeCaption.className = "write-caption";
+      document.body.appendChild(writeCaption);
+
       function resolveTheme(t) {
         if (t === "light") return "light";
-        if (t === "system") {
-          return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
-        }
+        if (t === "system") return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
         return "dark";
       }
       let themePreference = "dark";
@@ -127,6 +73,7 @@
         themeRevision++;
         themePreference = ["light", "dark", "system"].includes(theme) ? theme : "dark";
         document.documentElement.dataset.theme = resolved === "light" || resolved === "dark" ? resolved : resolveTheme(themePreference);
+        dotColor = getComputedStyle(pill).getPropertyValue("--dot").trim() || "129, 140, 248";
       }
       async function initializeTheme() {
         // Install the listener before reading settings. A newer explicit choice
@@ -136,181 +83,133 @@
         try {
           const settings = await invoke("get_settings");
           if (revision === themeRevision) applyTheme(settings.theme);
-        } catch (e) {
-          console.error("theme error:", e);
-        }
+        } catch (e) { console.error("theme error:", e); }
       }
       matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => {
-        // Native main-window theme changes can also raise this notification.
-        // Never refetch the previous persisted choice while a save is pending.
-        if (themePreference === "system") {
-          document.documentElement.dataset.theme = resolveTheme(themePreference);
-        }
-      });
-      initializeTheme().finally(() => {
-        emit("overlay-ready").catch((error) => console.error("pill readiness:", error));
+        if (themePreference === "system") applyTheme(themePreference);
       });
 
       const pill = document.getElementById("pill");
-      const waveform = document.getElementById("waveform");
-      const spinner = document.getElementById("spinner");
-      const bars = waveform.querySelectorAll(".wave-bar");
+      const canvas = document.getElementById("scope");
+      const ctx = canvas.getContext("2d");
+      const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+      let dotColor = "129, 140, 248";
 
-      const NUM_BARS = bars.length;
-      let currentLevels = new Array(NUM_BARS).fill(0);
-      let targetLevels = new Array(NUM_BARS).fill(0);
-      let isRunning = false;
-      let animationId = null;
-      let pollInterval = null;
+      // Dot scope: a field of dots. While recording, each column holds the
+      // voice level at one moment, newest on the right, so speech scrolls
+      // left like a scope trace. Processing sweeps a soft light across the
+      // field; completion wipes it out.
+      const COLS = 16, ROWS = 4, PITCH = 6, DOT = 2.4;
+      const W = 96, H = 20;
+      const dpr = Math.max(1, window.devicePixelRatio || 1);
+      canvas.width = W * dpr; canvas.height = H * dpr;
+      ctx.scale(dpr, dpr);
+      const offsetX = (W - (COLS - 1) * PITCH) / 2;
+      const offsetY = (H - (ROWS - 1) * PITCH) / 2;
 
-      let currentPitchFactor = 0.3;  // Smoothed pitch (0 = deep, 1 = high)
-      let pitchFactorTarget = 0.3;   // Latest pitch from the poll
+      let trace = new Array(COLS).fill(0);   // level per column, 0..1
+      let level = 0;                          // smoothed live level
+      let mode = "hidden";                    // recording | processing | done | hidden
+      let started = 0, lastShift = 0, frame = null;
 
-      let ripplePhase = 0;           // Continuous traveling-wave phase, advanced per frame
-      let lastFrameTime = 0;         // requestAnimationFrame timestamp of the previous frame
-
-      function lerp(a, b, t) {
-        return a + (b - a) * t;
-      }
-
-      // Render loop: each bar eases toward its center-weighted target, and a continuous
-      // traveling ripple modulates the heights (the double-mountain motion).
-      function renderLoop(now) {
-        if (!isRunning) return;
-
-        if (!lastFrameTime) lastFrameTime = now;
-        const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
-        lastFrameTime = now;
-
-        const maxH = 16;
-        const minH = 2;
-
-        currentPitchFactor = lerp(currentPitchFactor, pitchFactorTarget, 0.08);
-
-        // Steady continuous left-to-right drift: a single traveling crest (low ripple
-        // frequency = one crest across the bars, not multiple) at a calm fixed speed.
-        const rippleSpeed = 0.7;
-        const rippleFrequency = 0.22;
-        ripplePhase += rippleSpeed * dt * 5.0;
-
-        for (let i = 0; i < NUM_BARS; i++) {
-          // Direct follow (no frontend easing) — the signal is already smoothed on the Rust
-          // side, so this is smooth without the extra "creamy" lag.
-          currentLevels[i] = targetLevels[i];
-
-          // A single traveling crest sweeps the highlight left -> right, so the one
-          // mountain drifts across continuously instead of splitting into two.
-          const norm = (Math.sin(i * rippleFrequency - ripplePhase) + 1) / 2;
-          const h = minH + (maxH - minH) * currentLevels[i] * (0.68 + 0.32 * norm);
-          bars[i].style.height = `${h}px`;
+      function draw(now) {
+        ctx.clearRect(0, 0, W, H);
+        const t = (now - started) / 1000;
+        for (let c = 0; c < COLS; c++) {
+          for (let r = 0; r < ROWS; r++) {
+            let lit;
+            if (mode === "recording") {
+              // Rows light outward from the centre line as the level rises.
+              const fromCentre = Math.abs(r - (ROWS - 1) / 2) / ((ROWS - 1) / 2);
+              const reach = trace[c] * 1.25;
+              lit = 0.16 + 0.84 * Math.max(0, Math.min(1, (reach - fromCentre * 0.85) * 2.2));
+            } else if (mode === "processing") {
+              const sweep = ((t * 0.9) % 1.4) * COLS - 2;
+              const d = Math.abs(c - sweep);
+              lit = 0.16 + 0.7 * Math.max(0, 1 - d / 3.2) * (0.75 + 0.25 * Math.sin(r + t * 6));
+            } else if (mode === "done") {
+              const edge = (t / 0.3) * (COLS + 3);
+              lit = c < edge - 3 ? 0.06 : c < edge ? 1 : 0.4;
+            } else lit = 0;
+            if (lit <= 0.01) continue;
+            ctx.fillStyle = `rgba(${dotColor}, ${lit.toFixed(3)})`;
+            ctx.beginPath();
+            ctx.arc(offsetX + c * PITCH, offsetY + r * PITCH, DOT / 2 + (lit > 0.8 ? 0.25 : 0), 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
-
-        animationId = requestAnimationFrame(renderLoop);
       }
 
-      let frequencyPending = false;
+      function loop(now) {
+        if (mode === "hidden") { frame = null; return; }
+        if (mode === "recording" && now - lastShift > 55) {
+          lastShift = now;
+          trace.shift(); trace.push(level);
+        }
+        if (mode === "done" && now - started > 300) { finishHide(); return; }
+        draw(now);
+        frame = requestAnimationFrame(loop);
+      }
+      function start(newMode) {
+        mode = newMode; started = performance.now();
+        if (reduceMotion.matches && newMode !== "recording") { draw(started + 400); return; }
+        if (!frame) frame = requestAnimationFrame(loop);
+      }
+
+      let pollInterval = null, frequencyPending = false;
       async function pollFrequency() {
         if (frequencyPending) return;
         frequencyPending = true;
         try {
           const bands = await invoke("get_frequency_bands");
-
-          // Perceptual (decibel) loudness. Human hearing is logarithmic, so a linear
-          // amplitude makes normal speech look tiny (you'd have to shout). Map a dB window
-          // onto [0,1] so quiet/normal speech clearly brings the waveform up — the same idea
-          // as an audio analyser's min/maxDecibels.
           let raw = 0;
-          for (let i = 0; i < 16; i++) {
-            if (bands[i] > raw) raw = bands[i];
-          }
-          const db = 20 * Math.log10(raw + 1e-4);   // ~ -80 (silence) .. 0 (peak)
-          const MIN_DB = -40, MAX_DB = -3;           // sensitivity window (raise MIN_DB = more sensitive)
-          const amplitude = Math.max(0, Math.min(1, (db - MIN_DB) / (MAX_DB - MIN_DB)));
+          for (let i = 0; i < 16; i++) if (bands[i] > raw) raw = bands[i];
+          // Perceptual loudness: map a dB window onto 0..1 so normal speech
+          // fills the scope without shouting.
+          const db = 20 * Math.log10(raw + 1e-4);
+          const target = Math.max(0, Math.min(1, (db + 40) / 37));
+          level = level + (target - level) * (target > level ? 0.65 : 0.25);
+        } catch (e) { console.error("freq error:", e); }
+        finally { frequencyPending = false; }
+      }
 
-          // Spectral centroid -> pitch factor over the realistic voice range (bands ~2..7),
-          // so higher pitch clearly lifts the waveform.
-          let sum = 0, weighted = 0;
-          for (let j = 0; j < 16; j++) {
-            const a = bands[j] || 0;
-            sum += a;
-            weighted += a * j;
-          }
-          if (sum > 0.03) {
-            const centroid = weighted / sum;
-            const norm = Math.max(0, Math.min(1, (centroid - 2.0) / 5.0));
-            pitchFactorTarget = 0.05 + 0.95 * norm;
-          } else {
-            pitchFactorTarget = 0.25;
-          }
-
-          // Center-weighted bell per bar, reacting to global loudness plus a touch of the
-          // local band. Higher pitch lifts the whole waveform.
-          const heightMultiplier = 0.65 + currentPitchFactor * 1.25;
-          const levels = new Array(NUM_BARS).fill(0);
-          for (let i = 0; i < NUM_BARS; i++) {
-            const bell = Math.sin((i / (NUM_BARS - 1)) * Math.PI);
-            const shape = 0.18 + 0.82 * Math.pow(bell, 2.2);
-
-            const distanceFromCenter = Math.abs(i - (NUM_BARS - 1) / 2) / ((NUM_BARS - 1) / 2);
-            const freqIndex = 2 + Math.round(distanceFromCenter * 11);
-            const localPitch = (bands[freqIndex] || 0) * 1.6;
-
-            const activeVal = (amplitude * 0.8) + (localPitch * 0.2);
-            levels[i] = Math.min(1.0, activeVal * shape * heightMultiplier);
-          }
-          targetLevels = levels;
-        } catch (e) {
-          console.error("freq error:", e);
-        } finally { frequencyPending = false; }
+      function finishHide() {
+        mode = "hidden";
+        if (frame) { cancelAnimationFrame(frame); frame = null; }
+        pill.classList.remove("visible");
+        pill.classList.add("leaving");
+        setTimeout(() => { if (mode === "hidden") { pill.className = "island"; ctx.clearRect(0, 0, W, H); } }, 230);
       }
 
       let lastPillState = "";
-      window.__setPillState = function(state, writeMode = false) {
+      window.__setPillState = function (state, writeMode = false) {
         const key = `${state}:${writeMode}`;
         if (lastPillState === key) return;
+        const previous = lastPillState.split(":")[0];
         lastPillState = key;
         writeCaption.style.display = writeMode && state !== "ready" ? "block" : "none";
         writeCaption.textContent = state === "recording" ? "Write Mode · Speak your edit · Esc cancels" : "Write Mode · Processing edit · Esc cancels";
-        isRunning = false;
-        if (animationId) {
-          cancelAnimationFrame(animationId);
-          animationId = null;
-        }
-        if (pollInterval) {
-          clearInterval(pollInterval);
-          pollInterval = null;
-        }
+        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 
-        pill.className = "pill";
-
-        if (state === "recording") {
-          pill.classList.add("recording");
-          waveform.style.display = "flex";
-          spinner.style.display = "none";
-          
-          currentLevels = new Array(NUM_BARS).fill(0);
-          targetLevels = new Array(NUM_BARS).fill(0);
-          currentPitchFactor = 0.3;
-          pitchFactorTarget = 0.3;
-          ripplePhase = 0;
-          lastFrameTime = 0;
-
-          isRunning = true;
-          animationId = requestAnimationFrame(renderLoop);
-          pollFrequency();
-          pollInterval = setInterval(pollFrequency, 25); // Poll at 40fps (~25ms)
-        } else if (state === "processing") {
-          pill.classList.add("processing");
-          waveform.style.display = "none";
-          spinner.style.display = "block";
-        } else {
-          pill.classList.add("hidden");
-          waveform.style.display = "flex";
-          spinner.style.display = "none";
-          currentLevels = new Array(NUM_BARS).fill(0);
-          bars.forEach(bar => bar.style.height = "2px");
+        if (state === "recording" || state === "processing") {
+          if (!pill.classList.contains("visible")) { pill.className = "island visible"; }
+          if (state === "recording") {
+            trace = new Array(COLS).fill(0); level = 0; lastShift = 0;
+            pollFrequency();
+            pollInterval = setInterval(pollFrequency, 25);
+          }
+          start(state);
+        } else if (previous === "processing" && pill.classList.contains("visible")) {
+          start("done");
+        } else if (pill.classList.contains("visible")) {
+          finishHide();
         }
       };
+
+      initializeTheme().finally(() => {
+        emit("overlay-ready").catch((error) => console.error("pill readiness:", error));
+      });
+
       // Pull authoritative state after reload/resume and acknowledge that this
       // WebView is alive. The native watchdog can recreate a stalled document.
       let snapshotPending = false;
@@ -320,7 +219,7 @@
         try {
           const snapshot = await Promise.race([
             invoke("get_overlay_snapshot"),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("pill state timeout")), 2000))
+            new Promise((_, reject) => setTimeout(() => reject(new Error("pill state timeout")), 2000)),
           ]);
           window.__setPillState(snapshot.state, snapshot.writeMode);
           requestAnimationFrame(() => {

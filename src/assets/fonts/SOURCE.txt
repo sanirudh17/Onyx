@@ -1,1 +1,3 @@
 ﻿IBM Plex Sans, upstream IBM/plex revision 71f558992315a12ca1f06a2215d57962a1992162. Regular, Medium and SemiBold are unmodified OFL-1.1 fonts, bundled for offline rendering.
+
+Geist, Geist Mono and Geist Serif (Geist-Variable.woff2, GeistMono-Variable.woff2, GeistSerif-Regular.woff2): from the npm package geist@1.9.2 by Vercel, unmodified, OFL-1.1 (node_modules/geist/LICENSE.txt).
