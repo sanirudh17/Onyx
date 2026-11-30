@@ -104,6 +104,7 @@ fn register_hotkey(
 
 /// Best-effort registration of the secondary hotkey when one is configured.
 fn register_secondary_if_set(app: &tauri::AppHandle, state: &AppState) {
+    register_paste_last(app, &state.settings.lock().unwrap().clone());
     let secondary = state.settings.lock().unwrap().hotkey_secondary.clone();
     if !secondary.is_empty() {
         match register_hotkey(app, &secondary, HotkeySource::Secondary, &state.hotkey_tx) {
@@ -149,7 +150,37 @@ fn register_saved_shortcuts(app: &tauri::AppHandle, state: &AppState, settings: 
     if settings.write_enabled {
         register_hotkey(app, &settings.write_hotkey, HotkeySource::Write, &state.hotkey_tx)?;
     }
+    register_paste_last(app, settings);
     Ok(())
+}
+
+const PASTE_LAST_HOTKEY: &str = "CmdOrCtrl+Alt+V";
+
+/// Best-effort: another app owning Ctrl+Alt+V must never block dictation hotkeys.
+fn register_paste_last(app: &tauri::AppHandle, settings: &Settings) {
+    if !settings.paste_last_enabled || app.global_shortcut().is_registered(PASTE_LAST_HOTKEY) { return; }
+    let result = app.global_shortcut().on_shortcut(PASTE_LAST_HOTKEY, |app, _, event| {
+        println!("[Onyx] Paste-last shortcut {:?}", event.state);
+        if event.state != ShortcutState::Released { return; }
+        let state = app.state::<AppState>();
+        if state.recorder.get_state() != RecordingState::Ready { return; }
+        let Some(text) = state.history.lock().unwrap().items.first().map(|item| item.text.clone()) else { return };
+        let app = app.clone();
+        std::thread::spawn(move || {
+            // Wait for Ctrl/Alt to be released so the paste is a clean Ctrl+V.
+            for attempt in 0..8 {
+                match typr_lib::paste::paste_text(&text) {
+                    Ok(()) => return,
+                    Err(error) if error.starts_with("Release the shortcut") && attempt < 7 => std::thread::sleep(std::time::Duration::from_millis(200)),
+                    Err(error) => { use tauri::Emitter; let _ = app.emit("show-toast", error); return; }
+                }
+            }
+        });
+    });
+    match result {
+        Ok(()) => println!("[Onyx] Paste-last shortcut registered: {PASTE_LAST_HOTKEY}"),
+        Err(error) => eprintln!("[Onyx] Paste-last shortcut unavailable: {error}"),
+    }
 }
 
 fn change_shortcuts(app: &tauri::AppHandle, state: &AppState, edit: impl FnOnce(&mut Settings)) -> Result<Settings, String> {
@@ -517,6 +548,10 @@ async fn save_settings(
     };
     if agents_in_use(&old_settings) != agents_in_use(&settings) {
         typr_lib::acp::shutdown();
+    }
+    if old_settings.paste_last_enabled != settings.paste_last_enabled {
+        if settings.paste_last_enabled { register_paste_last(&app, &settings); }
+        else { let _ = app.global_shortcut().unregister(PASTE_LAST_HOTKEY); }
     }
     if !(settings.ai_enabled && settings.ai_provider == "local") || old_settings.local_model != settings.local_model {
         typr_lib::local_llm::shutdown();

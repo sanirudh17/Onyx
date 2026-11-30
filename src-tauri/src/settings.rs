@@ -107,6 +107,8 @@ pub struct Settings {
     #[serde(rename="mediaWhileDictating",default="default_media_mode")] pub media_while_dictating: String,
     /// On-device cleanup model id (see local_llm::MODELS).
     #[serde(rename="localModel",default="default_local_model")] pub local_model: String,
+    /// Ctrl+Alt+V pastes the most recent dictation again (from Hex).
+    #[serde(rename="pasteLastEnabled",default="default_true")] pub paste_last_enabled: bool,
 }
 fn default_local_model()->String {"s1-dev".into()}
 fn default_media_mode()->String {"pause".into()}
@@ -219,6 +221,7 @@ impl Default for Settings {
             prompt_acp_effort: default_acp_effort(),
             media_while_dictating: default_media_mode(),
             local_model: default_local_model(),
+            paste_last_enabled: true,
         }
     }
 }

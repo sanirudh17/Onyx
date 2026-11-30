@@ -59,6 +59,7 @@ interface Settings {
   promptAcpEffort: string;
   mediaWhileDictating: string;
   localModel: string;
+  pasteLastEnabled: boolean;
 }
 
 interface AppRule {
@@ -571,6 +572,7 @@ async function loadSettings() {
   acpPicker.refresh();
   setAiEditing(currentSettings.aiEditing || "clean");
   setMediaMode(currentSettings.mediaWhileDictating || "pause");
+  setPasteLast(currentSettings.pasteLastEnabled !== false);
   renderPromptModel();
   setAiModel(currentSettings.aiModel || AI_MODEL_DEFAULT);
   renderWriteMode();
@@ -1366,6 +1368,15 @@ listen<{ percent: number }>("download-progress", (event) => {
 window.setInterval(() => {
   if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
 }, 3000);
+// Ctrl+Alt+V pastes the most recent dictation again.
+function setPasteLast(enabled: boolean) {
+  currentSettings.pasteLastEnabled = enabled;
+  document.getElementById("paste-last-on")!.classList.toggle("active", enabled);
+  document.getElementById("paste-last-off")!.classList.toggle("active", !enabled);
+}
+document.getElementById("paste-last-on")!.addEventListener("click", () => { setPasteLast(true); saveSettings(); });
+document.getElementById("paste-last-off")!.addEventListener("click", () => { setPasteLast(false); saveSettings(); });
+
 // Other apps' audio while dictating (pause / mute / lower / nothing).
 const mediaButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-media]")];
 function setMediaMode(mode: string) {
