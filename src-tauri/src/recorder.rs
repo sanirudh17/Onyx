@@ -158,6 +158,7 @@ impl Recorder {
         if let Err(e) = self.start_recording(app, &settings.microphone, None, &settings.engine, None, Some(&parakeet), Vec::new()) {
             self.reset_ready(app); return Err(e);
         }
+        crate::media_control::suppress(&settings.media_while_dictating);
         // Escape during model/session startup must not leave a cancelled mic running.
         let cancelled = self.write_cancel.lock().unwrap().as_ref().is_some_and(|c| c.check().is_err());
         if cancelled {
@@ -255,6 +256,7 @@ impl Recorder {
                 *self.parakeet_session.lock().unwrap() = None;
                 *self.unified_session.lock().unwrap() = None;
                 *self.gguf_buffered.lock().unwrap() = None;
+                crate::media_control::restore();
                 let _ = app.emit("recording-state", RecordingState::Ready);
                 update_overlay(app, &RecordingState::Ready, false);
                 return Err(e);
@@ -352,6 +354,8 @@ impl Recorder {
             *state = RecordingState::Transcribing;
             let _ = app.emit("recording-state", RecordingState::Transcribing);
             update_overlay(app, &RecordingState::Transcribing, true);
+            // Speech has ended: resume/unmute other apps while we process.
+            crate::media_control::restore();
             (
                 self.session_override.lock().unwrap().take(),
                 self.session_context.lock().unwrap().take(),
@@ -1049,6 +1053,7 @@ impl Recorder {
     fn reset_ready(&self, app: &AppHandle) {
         // Measure idle time from completion, including long recordings.
         crate::model_cache::note_activity();
+        crate::media_control::restore();
         let mut state = self.state.lock().unwrap();
         *state = RecordingState::Ready;
         *self.parakeet_session.lock().unwrap() = None;

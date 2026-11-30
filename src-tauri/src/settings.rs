@@ -103,7 +103,10 @@ pub struct Settings {
     #[serde(rename="promptAcpAgent",default="default_acp_agent")] pub prompt_acp_agent: String,
     #[serde(rename="promptAcpModel",default)] pub prompt_acp_model: String,
     #[serde(rename="promptAcpEffort",default="default_acp_effort")] pub prompt_acp_effort: String,
+    /// Other apps' audio while dictating: "pause" (default), "mute", "lower" or "off".
+    #[serde(rename="mediaWhileDictating",default="default_media_mode")] pub media_while_dictating: String,
 }
+fn default_media_mode()->String {"pause".into()}
 fn default_prompt_model_mode()->String {"same".into()}
 fn default_ai_editing()->String {"clean".into()}
 fn default_ai_provider()->String {"groq".into()}
@@ -211,6 +214,7 @@ impl Default for Settings {
             prompt_acp_agent: default_acp_agent(),
             prompt_acp_model: String::new(),
             prompt_acp_effort: default_acp_effort(),
+            media_while_dictating: default_media_mode(),
         }
     }
 }

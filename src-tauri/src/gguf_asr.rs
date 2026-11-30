@@ -240,6 +240,7 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
         }
         loaded.warmed = true;
         loaded.last_run = Some(std::time::Instant::now());
+        *WARM_READY.lock().unwrap() = Some(path.to_path_buf());
         println!("[Onyx] Local inference graph warmed in {}ms", started.elapsed().as_millis());
     }
     Ok(())
@@ -270,10 +271,24 @@ pub fn release_directory(directory: &Path) {
     }
 }
 
+/// Path of the model that finished loading and warming. A background re-warm
+/// of an already loaded model must not show "Preparing model" again.
+static WARM_READY: Mutex<Option<PathBuf>> = Mutex::new(None);
+
 pub fn is_preparing_directory(directory: &Path) -> bool {
     if !directory.join("model.gguf").is_file() { return false; }
-    let requests = WARM_REQUESTS.lock().unwrap();
-    requests.running && requests.selected.as_deref() == Some(directory)
+    let path = directory.join("model.gguf");
+    {
+        let requests = WARM_REQUESTS.lock().unwrap();
+        if !(requests.running && requests.selected.as_deref() == Some(directory)) { return false; }
+    }
+    // Busy cache lock (warming or decoding) with this model marked ready means
+    // it is loaded; a free lock lets us confirm the cache still holds it.
+    let ready = WARM_READY.lock().unwrap().as_deref() == Some(path.as_path());
+    match MODEL.try_lock() {
+        Ok(cache) => !(ready && cache.as_ref().is_some_and(|m| m.path == path && m.warmed)),
+        Err(_) => !ready,
+    }
 }
 
 pub fn try_release() {
@@ -322,9 +337,10 @@ pub fn try_release_idle() {
 
 fn idle_release_due(device: DeviceType, last_run: Option<std::time::Duration>) -> bool {
     // CPU mappings use the caller's three-minute threshold. Give GPU weights
-    // ten minutes: repeated uploads are expensive, unlimited standby wastes VRAM.
+    // thirty minutes (like Hex keeping its model resident): reopening the app
+    // after a break must not show "Preparing model" and reload the weights.
     !matches!(device, DeviceType::Gpu | DeviceType::Igpu)
-        || last_run.is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(600))
+        || last_run.is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(1_800))
 }
 
 pub fn is_preparing() -> bool { PREPARING.load(std::sync::atomic::Ordering::SeqCst) != 0 || WARM_REQUESTS.lock().unwrap().running }
@@ -739,8 +755,8 @@ mod tests {
     fn idle_policy_balances_gpu_residency_and_memory() {
         use std::time::Duration;
         assert!(idle_release_due(DeviceType::Cpu, Some(Duration::from_secs(180))));
-        assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(599))));
-        assert!(idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(600))));
+        assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(1_799))));
+        assert!(idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(1_800))));
         assert!(idle_release_due(DeviceType::Igpu, None));
     }
     #[test]

@@ -57,6 +57,7 @@ interface Settings {
   promptAcpAgent: string;
   promptAcpModel: string;
   promptAcpEffort: string;
+  mediaWhileDictating: string;
 }
 
 interface AppRule {
@@ -568,6 +569,7 @@ async function loadSettings() {
   setAiProvider(currentSettings.aiProvider || "groq");
   acpPicker.refresh();
   setAiEditing(currentSettings.aiEditing || "clean");
+  setMediaMode(currentSettings.mediaWhileDictating || "pause");
   renderPromptModel();
   setAiModel(currentSettings.aiModel || AI_MODEL_DEFAULT);
   renderWriteMode();
@@ -1306,6 +1308,20 @@ function setAiProvider(provider: string) {
   document.getElementById("ai-model-settings")!.classList.toggle("hidden", acp);
   updateAiKeyWarning();
 }
+// Other apps' audio while dictating (pause / mute / lower / nothing).
+const mediaButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-media]")];
+function setMediaMode(mode: string) {
+  currentSettings.mediaWhileDictating = ["pause", "mute", "lower", "off"].includes(mode) ? mode : "pause";
+  for (const button of mediaButtons) {
+    const active = button.dataset.media === currentSettings.mediaWhileDictating;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", String(active));
+  }
+}
+for (const button of mediaButtons) {
+  button.addEventListener("click", () => { setMediaMode(button.dataset.media!); saveSettings(); });
+}
+
 // Editing strength and Prompt Mode's own model.
 function setAiEditing(editing: string) {
   currentSettings.aiEditing = editing === "light" ? "light" : "clean";

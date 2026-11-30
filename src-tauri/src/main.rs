@@ -1278,6 +1278,7 @@ async fn do_toggle_recording(
                 .recorder
                 .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
             typr_lib::acp::prewarm(&settings);
+            typr_lib::media_control::suppress(&settings.media_while_dictating);
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1823,7 +1824,7 @@ fn main() {
                                             Some(&parakeet_dir),
                                             state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); }
+                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); }
                                             Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }
