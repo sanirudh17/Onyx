@@ -147,6 +147,7 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
         return Err("Download the local AI model in AI settings first.".into());
     }
     shutdown();
+    reap_orphan(app_dir);
     let port = free_port()?;
     let mut command = Command::new(server_exe(app_dir));
     command.current_dir(runtime_dir(app_dir))
@@ -156,6 +157,7 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
     let child = command.spawn().map_err(|e| format!("Could not start the local AI runtime: {e}"))?;
+    let _ = std::fs::write(pid_file(app_dir), child.id().to_string());
     *SERVER.lock().unwrap() = Some(Running { child, port, model_id: model.id });
     let started = Instant::now();
     loop {
@@ -172,6 +174,31 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
 }
 
 pub fn shutdown() { if let Ok(mut guard) = SERVER.lock() { *guard = None; } }
+
+fn pid_file(app_dir: &Path) -> PathBuf { root(app_dir).join("server.pid") }
+
+/// A server left behind by a crashed Onyx keeps GPU memory. Terminate it,
+/// but only when that PID still runs our own runtime executable.
+fn reap_orphan(app_dir: &Path) {
+    let Some(pid) = std::fs::read_to_string(pid_file(app_dir)).ok().and_then(|s| s.trim().parse::<u32>().ok()) else { return };
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+            PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE};
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, 0, pid);
+        if !handle.is_null() {
+            let mut buffer = [0u16; 1024];
+            let mut len = buffer.len() as u32;
+            if QueryFullProcessImageNameW(handle, 0, buffer.as_mut_ptr(), &mut len) != 0 {
+                let image = PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]));
+                if image.eq(&server_exe(app_dir)) { TerminateProcess(handle, 0); }
+            }
+            CloseHandle(handle);
+        }
+    }
+    let _ = std::fs::remove_file(pid_file(app_dir));
+}
 
 pub fn prewarm(app_dir: PathBuf, settings: &crate::settings::Settings) {
     let uses_local = settings.ai_enabled && (settings.ai_provider == "local");
