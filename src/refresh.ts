@@ -6,7 +6,7 @@ import {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon,
 } from "@hugeicons/core-free-icons";
 
 type IconNode = [string, Record<string, string | number>][];
@@ -14,7 +14,7 @@ const ICONS = {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon,
 } as unknown as Record<string, IconNode>;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -320,7 +320,7 @@ function renderHome(items: Item[]) {
   if (!list) return;
   list.replaceChildren();
   if (items.length === 0) { list.appendChild(el("p", "empty-note", "Your dictations will appear here.")); return; }
-  for (const item of items.slice(0, 30)) {
+  for (const item of items.slice(0, 5)) {
     const row = el("div", "recent-row");
     const text = el("p", "recent-text", item.text);
     const meta = el("span", "recent-time", relativeTime(item.timestamp));

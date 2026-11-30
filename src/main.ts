@@ -2356,7 +2356,7 @@ async function loadHistory(forceFetch = true) {
         const badge = document.createElement("span");
         badge.className = "history-row-audio";
         badge.title = "Recording kept";
-        badge.appendChild(icon("AudioWave01Icon", 13));
+        badge.appendChild(icon("Mic01Icon", 12));
         meta.prepend(badge);
       }
 

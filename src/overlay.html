@@ -132,7 +132,11 @@
               lit = c < edge - 3 ? 0.06 : c < edge ? 1 : 0.4;
             } else lit = 0;
             if (lit <= 0.01) continue;
-            ctx.fillStyle = `rgba(${dotColor}, ${lit.toFixed(3)})`;
+            // Resting dots are neutral; only voice energy lights them indigo.
+            const light = document.documentElement.dataset.theme === "light";
+            ctx.fillStyle = lit < 0.3
+              ? (light ? `rgba(20, 24, 33, ${(lit * 0.9).toFixed(3)})` : `rgba(255, 255, 255, ${(lit * 0.85).toFixed(3)})`)
+              : `rgba(${dotColor}, ${lit.toFixed(3)})`;
             ctx.beginPath();
             ctx.arc(offsetX + c * PITCH, offsetY + r * PITCH, DOT / 2 + (lit > 0.8 ? 0.25 : 0), 0, Math.PI * 2);
             ctx.fill();
