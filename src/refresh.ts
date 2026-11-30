@@ -6,7 +6,7 @@ import {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon,
 } from "@hugeicons/core-free-icons";
 
 type IconNode = [string, Record<string, string | number>][];
@@ -14,7 +14,7 @@ const ICONS = {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon,
 } as unknown as Record<string, IconNode>;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -313,8 +313,8 @@ function renderHome(items: Item[]) {
   set("stat-words", new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(allWords));
   set("stat-count", items.length.toLocaleString());
   set("home-subtitle", todays.length
-    ? `${todays.length} dictation${todays.length === 1 ? "" : "s"} so far today.`
-    : "Nothing dictated yet today.");
+    ? `${todays.length} dictation${todays.length === 1 ? "" : "s"} today`
+    : "Nothing dictated yet today");
 
   const list = document.getElementById("home-recent-list");
   if (!list) return;

@@ -80,7 +80,7 @@
           <a class="nav-item" data-section="history" href="#" title="History"><span class="nav-icon" data-icon="TimeHalfPassIcon"></span><span class="nav-label">History</span></a>
           <a class="nav-item" data-section="insights" href="#" title="Insights"><span class="nav-icon" data-icon="Analytics01Icon"></span><span class="nav-label">Insights</span></a>
           <a class="nav-item" data-section="ai" href="#" title="AI"><span class="nav-icon" data-icon="SparklesIcon"></span><span class="nav-label">AI</span></a>
-          <a class="nav-item" data-section="engine" href="#" title="Engine"><span class="nav-icon" data-icon="AudioWave01Icon"></span><span class="nav-label">Engine</span></a>
+          <a class="nav-item" data-section="engine" href="#" title="Engine"><span class="nav-icon" data-icon="CpuIcon"></span><span class="nav-label">Engine</span></a>
           <a class="nav-item" data-section="recording" href="#" title="Recording"><span class="nav-icon" data-icon="Mic02Icon"></span><span class="nav-label">Recording</span></a>
           <div class="nav-divider" role="separator"></div>
           <a class="nav-item" data-section="dictionary" href="#" title="Dictionary"><span class="nav-icon" data-icon="BookOpen01Icon"></span><span class="nav-label">Dictionary</span></a>
@@ -102,7 +102,7 @@
             <div class="home-main">
               <div class="section-header home-header">
                 <h2 class="section-title display-title" id="home-title">Good to see you</h2>
-                <p class="section-desc" id="home-subtitle">Here is what you have said lately.</p>
+                <p class="section-desc home-hint"><span id="home-subtitle">Here is what you have said lately.</span><span class="hint-sep" aria-hidden="true">·</span><span>Press</span><span class="keycaps" id="home-hotkey"></span><span>to dictate</span></p>
               </div>
               <div id="recovery-recordings" class="hidden" role="region" aria-label="Recordings awaiting recovery"></div>
               <div class="home-strip" role="list">
@@ -119,30 +119,6 @@
                 <div id="home-recent-list" class="recent-list"></div>
               </div>
             </div>
-            <aside class="home-rail" aria-label="Your setup">
-              <div class="rail-card rail-shortcut">
-                <span class="rail-kicker">Hold or press to dictate</span>
-                <div class="keycaps" id="home-hotkey" aria-live="polite"></div>
-                <button type="button" class="btn-ghost rail-link" data-goto="recording">Change shortcut<span data-icon="ArrowRight01Icon" data-icon-size="14"></span></button>
-              </div>
-              <div class="rail-card rail-setup">
-                <button type="button" class="setup-row" data-goto="engine">
-                  <span class="setup-icon" data-icon="AudioWave01Icon"></span>
-                  <span class="setup-text"><span class="setup-title">Engine</span><span class="setup-value" id="home-engine">—</span></span>
-                  <span class="setup-chevron" data-icon="ArrowRight01Icon" data-icon-size="14"></span>
-                </button>
-                <button type="button" class="setup-row" data-goto="ai">
-                  <span class="setup-icon" data-icon="SparklesIcon"></span>
-                  <span class="setup-text"><span class="setup-title">Cleanup</span><span class="setup-value" id="home-cleanup">—</span></span>
-                  <span class="setup-chevron" data-icon="ArrowRight01Icon" data-icon-size="14"></span>
-                </button>
-                <button type="button" class="setup-row" data-goto="dictionary">
-                  <span class="setup-icon" data-icon="BookOpen01Icon"></span>
-                  <span class="setup-text"><span class="setup-title">Dictionary</span><span class="setup-value">Names and terms you use</span></span>
-                  <span class="setup-chevron" data-icon="ArrowRight01Icon" data-icon-size="14"></span>
-                </button>
-              </div>
-            </aside>
           </div>
         </section>
 

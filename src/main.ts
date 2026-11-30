@@ -2276,7 +2276,7 @@ async function loadHistory(forceFetch = true) {
   }
 
   // Calculate statistics over the filtered set
-  filtered.forEach(item => {
+  history.items.forEach(item => {
     totalWords += item.word_count;
     totalChars += item.text.length;
     totalDuration += item.duration_secs;
@@ -2386,7 +2386,7 @@ async function loadHistory(forceFetch = true) {
   if (summary) summary.textContent = `${filtered.length.toLocaleString()} dictation${filtered.length === 1 ? "" : "s"}`;
   statWords.textContent = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(totalWords);
   statWords.title = `${totalWords.toLocaleString()} words`;
-  statCount.textContent = filtered.length.toLocaleString();
+  statCount.textContent = history.items.length.toLocaleString();
   
   // Standard calculation: (Characters / 5) / (Time in minutes)
   const wpm = totalDuration > 0 ? Math.round((totalChars / 5) / (totalDuration / 60)) : 0;
