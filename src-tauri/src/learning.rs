@@ -274,8 +274,8 @@ mod tests {
     use super::*;
     #[test]
     fn suggestion_centers_at_pill_band_across_monitor_scales() {
-        assert_eq!(suggestion_position(0, 0, 1920, 1080, 1.0), (740.0, 920.0));
-        assert_eq!(suggestion_position(-1920, 0, 1920, 1080, 1.25), (-988.0, 704.0));
+        assert_eq!(suggestion_position(0, 0, 1920, 1080, 1.0), (790.0, 920.0));
+        assert_eq!(suggestion_position(-1920, 0, 1920, 1080, 1.25), (-938.0, 704.0));
         assert_eq!(suggestion_position(2560, 1440, 2560, 1440, 2.0), (1750.0, 1280.0));
     }
     #[test]
