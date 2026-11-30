@@ -25,6 +25,7 @@ pub mod model_cache;
 pub mod ai_postprocess;
 pub mod acp;
 pub mod media_control;
+pub mod local_llm;
 pub mod ai_models;
 pub mod context_detector;
 pub mod debug_log;

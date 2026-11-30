@@ -265,8 +265,19 @@ fn is_clean_editing(system_prompt: &str) -> bool { system_prompt.ends_with(EDITI
 /// superseded phrases are allowed, invented content and large omissions are
 /// not. Words are compared case-insensitively via an LCS alignment.
 pub(crate) fn bounded_edit(input: &str, output: &str) -> bool {
-    let a = fidelity_words(input);
-    let b = fidelity_words(output);
+    // Hyphenated compounds are nearly always names (anti-gravity, end-to-end):
+    // they may be respelled with a space or fused, never dropped.
+    static COMPOUND: OnceLock<regex::Regex> = OnceLock::new();
+    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let output_squashed = squash(output);
+    let compound = COMPOUND.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)+").unwrap());
+    if compound.find_iter(input).any(|m| !output_squashed.contains(&squash(m.as_str()))) {
+        return false;
+    }
+    // Compare compounds in fused form, so anti-gravity == Antigravity.
+    let fuse = |s: &str| compound.replace_all(s, |c: &regex::Captures| c[0].replace('-', "")).into_owned();
+    let a = fidelity_words(&fuse(input));
+    let b = fidelity_words(&fuse(output));
     if a.is_empty() || b.is_empty() { return a.is_empty() == b.is_empty(); }
     if a.len() * b.len() > 1_000_000 { return false; }
     let w = b.len() + 1;
@@ -283,19 +294,30 @@ pub(crate) fn bounded_edit(input: &str, output: &str) -> bool {
         "<present-be>","<past-be>","<present-have>","<present-do>","will","would","can","could","just","maybe"];
     let (mut i, mut j) = (0, 0);
     let (mut deleted, mut deleted_content, mut run, mut longest_run, mut inserted) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    // Per gap between aligned words: content words removed and words added in
+    // their place. Two or more content words swapped for other words in one
+    // spot ("cloud models" -> "the local agent") changes meaning.
+    let (mut gap_removed, mut gap_added, mut substitution) = (0usize, 0usize, false);
     while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && spelling_equivalent(&a[i], &b[j]) { i += 1; j += 1; run = 0; continue; }
+        if i < a.len() && j < b.len() && spelling_equivalent(&a[i], &b[j]) {
+            substitution |= gap_removed >= 2 && gap_added >= 2;
+            gap_removed = 0; gap_added = 0;
+            i += 1; j += 1; run = 0; continue;
+        }
         if j == b.len() || (i < a.len() && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
             deleted += 1;
-            if !STOP.contains(&a[i].as_str()) { deleted_content += 1; run += 1; longest_run = longest_run.max(run); }
+            if !STOP.contains(&a[i].as_str()) { deleted_content += 1; gap_removed += 1; run += 1; longest_run = longest_run.max(run); }
             i += 1;
         } else {
+            if !STOP.contains(&b[j].as_str()) { gap_added += 1; }
             // A word absent from the whole transcript is new content; a moved or
             // re-spelled one (respaced compound, case) is not.
             if !a.iter().any(|x| spelling_equivalent(x, &b[j])) { inserted += 1; }
             j += 1;
         }
     }
+    substitution |= gap_removed >= 2 && gap_added >= 2;
+    if substitution { return false; }
     let content = a.iter().filter(|x| !STOP.contains(&x.as_str())).count().max(1);
     // Short dictations: deletions only (an answered question adds words).
     if a.len() < 8 { return inserted == 0 && deleted <= 3 && longest_run <= 2; }
@@ -985,6 +1007,15 @@ fn negation_signature(text: &str) -> std::collections::BTreeMap<String, usize> {
     signature
 }
 
+/// "Friday, no wait, Thursday": the "no" is a correction marker, not a
+/// negation of the content. Resolving the correction removes it legitimately.
+fn strip_correction_markers(text: &str) -> String {
+    static MARKERS: OnceLock<regex::Regex> = OnceLock::new();
+    MARKERS.get_or_init(|| regex::Regex::new(
+        r"(?i)\b(?:oh\s+)?no\b[,.]?\s+(?:wait|sorry|actually|i\s+mean|make\s+that|scratch\s+that|not\s+that)\b"
+    ).unwrap()).replace_all(text, " ").into_owned()
+}
+
 fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(), String> {
     // The structured template explicitly requires "Not specified." in empty
     // sections. Those placeholders are metadata, not a new dictated negation.
@@ -998,7 +1029,8 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
     // Counts by kind prevent a removed "not" being hidden by an additional
     // "without" elsewhere, including in rewrite modes. Negative contractions
     // and "with no" still match their equivalent expanded forms.
-    if negation_signature(text) != negation_signature(&counted_output) {
+    let negation_source = if is_clean_editing(system_prompt) { strip_correction_markers(text) } else { text.to_string() };
+    if negation_signature(&negation_source) != negation_signature(&counted_output) {
         return Err("AI post-process changed a negation; using deterministic fallback".to_string());
     }
     // Prompt Mode explicitly permits restructuring. Ordinary cleanup and all
@@ -1007,11 +1039,11 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
     let vocabulary_reference = if allows_restart_cleanup(system_prompt) {
         repair_spoken_restarts(&vocabulary_reference)
     } else { vocabulary_reference };
-    let wording_ok = if is_clean_editing(system_prompt) {
-        bounded_edit(&vocabulary_reference, cleaned)
-    } else { preserves_wording(&vocabulary_reference, cleaned) };
+    let clean = is_clean_editing(system_prompt);
+    let reference = if clean { strip_correction_markers(&vocabulary_reference) } else { vocabulary_reference.clone() };
+    let wording_ok = if clean { bounded_edit(&reference, cleaned) } else { preserves_wording(&vocabulary_reference, cleaned) };
     if !is_prompt_rewrite(system_prompt)
-        && (crate::recorder::check_ai_divergence(&vocabulary_reference, cleaned).2 || !wording_ok) {
+        && (crate::recorder::check_ai_divergence(&reference, cleaned).2 || !wording_ok) {
         return Err("AI post-process changed or dropped transcript content; using deterministic fallback".to_string());
     }
     Ok(())
@@ -1022,6 +1054,14 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
 /// output. The LLM still decides from context; all other fidelity checks remain.
 pub(crate) fn vocabulary_validation_reference(text:&str,output:&str,prompt:&str)->String {
     vocabulary_reference_in_context(text,output,prompt,text)
+}
+
+/// Reference the recorder's final divergence guard compares against. Clean
+/// editing (and the local normalizer, which always cleans) resolves spoken
+/// self-corrections, so their markers are not content the output must keep.
+pub fn guard_reference(text: &str, output: &str, prompt: &str, provider: &str) -> String {
+    let reference = vocabulary_validation_reference(text, output, prompt);
+    if is_clean_editing(prompt) || provider == "local" { strip_correction_markers(&reference) } else { reference }
 }
 fn vocabulary_reference_in_context(text:&str,output:&str,prompt:&str,context:&str)->String {
     let Some(data)=prompt.split_once("<TYPR_VOCABULARY>").and_then(|(_,tail)|tail.split_once("</TYPR_VOCABULARY>").map(|(data,_)|data)) else {return text.into();};
@@ -1429,9 +1469,11 @@ pub async fn postprocess_with_fallback(
 
 /// Run cleanup with the provider chosen in settings: Groq, or a local coding
 /// agent over ACP. Both go through the same acceptance guards.
-pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text: &str, system_prompt: &str)
+pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text: &str, system_prompt: &str, app_dir: &std::path::Path)
     -> Result<PostprocessResult, String> {
-    if settings.ai_provider == "acp" {
+    if settings.ai_provider == "local" {
+        postprocess_local(settings, text, system_prompt, app_dir).await
+    } else if settings.ai_provider == "acp" {
         postprocess_acp(&crate::acp::Target::from_settings(settings), text, system_prompt).await
     } else {
         postprocess_with_fallback(&settings.groq_api_key, text, &settings.ai_model, system_prompt).await
@@ -1440,7 +1482,36 @@ pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text
 
 /// Total deadline for one dictation's cleanup with the configured provider.
 pub fn budget_for_settings(settings: &crate::settings::Settings, text: &str) -> u64 {
-    if settings.ai_provider == "acp" { crate::acp::budget_ms(text) } else { budget_ms_for_text(&settings.ai_profile, text) }
+    match settings.ai_provider.as_str() {
+        "acp" => crate::acp::budget_ms(text),
+        // Warm: well under 2 s even for long dictations. The slack covers a
+        // server that is still finishing its start-up warm-up.
+        "local" => 8_000,
+        _ => budget_ms_for_text(&settings.ai_profile, text),
+    }
+}
+
+/// On-device cleanup with an S1-mini-format normalizer. Terminals stay literal,
+/// Prompt Mode needs an instruction-following model, and output passes the
+/// Clean-editing guards whatever the Editing setting (S1 always cleans).
+async fn postprocess_local(settings: &crate::settings::Settings, text: &str, system_prompt: &str, app_dir: &std::path::Path)
+    -> Result<PostprocessResult, String> {
+    let model = crate::local_llm::model(&settings.local_model).id.to_string();
+    let literal = || PostprocessResult { text: text.to_string(), model: format!("local:{model}"), recovered: false, retried: false };
+    if text.trim().is_empty() || system_prompt.starts_with(CONTEXT_TERMINAL) { return Ok(literal()); }
+    if is_prompt_rewrite(system_prompt) {
+        return Err("Prompt Mode needs Groq or a local agent: set AI > Prompt Mode model to Custom".into());
+    }
+    let styling = match settings.ai_tone.as_str() { "formal" => "formal", "casual" => "semi-casual", _ => "semi-formal" };
+    let structure = if matches!(settings.ai_format.as_str(), "raw" | "paragraph" | "paragraphs" | "prose") { "prose" } else { "lists" };
+    let context = if system_prompt.starts_with(CONTEXT_EMAIL) { "email" } else { "general" };
+    let control = crate::local_llm::control_line(styling, structure, context);
+    let cleaned = crate::local_llm::complete(app_dir, &model, &control, text).await?;
+    let cleaned = sanitize_output(&cleaned);
+    if cleaned.is_empty() { return Err("The local model returned no text".into()); }
+    let validation_prompt = with_editing_strength(system_prompt.to_string(), "clean");
+    let (text, recovered) = accept_cleanup(text, &cleaned, &validation_prompt)?;
+    Ok(PostprocessResult { text, model: format!("local:{model}"), recovered, retried: false })
 }
 
 async fn postprocess_acp(target: &crate::acp::Target, text: &str, system_prompt: &str) -> Result<PostprocessResult, String> {
@@ -2060,6 +2131,39 @@ mod tests {
             ("Can you, like, you know, check the logs for the error?", "Can you check the logs for the error?"),
         ] {
             assert_eq!(accept_cleanup(input, output, &prompt).unwrap().0, output, "{input}");
+        }
+    }
+    #[test]
+    fn clean_editing_accepts_real_local_model_outputs() {
+        // Outputs recorded from S1-mini-dev-dictation on real dictations.
+        let prompt = clean_prompt();
+        for (input, output) in [
+            ("so um i need to like send the the report by uh friday no wait make that thursday", "I need to send the report by Thursday."),
+            ("Now I'm dictating via the anti-gravity CLI with Gemini for hydrogen in the low second in the low setting so that's really how well it performs in the reasoning speed",
+             "Now I'm dictating via the anti-gravity CLI with Gemini for hydrogen in the low setting, so that's really how well it performs in the reasoning speed."),
+            ("Regarding the local agents, I have just one command to say. The icons are not really good.",
+             "Regarding the local agents, I have just one command to say. The icons are not really good."),
+        ] {
+            assert_eq!(accept_cleanup(input, output, &prompt).unwrap().0, output, "{input}");
+        }
+    }
+    #[test]
+    fn clean_editing_never_drops_a_hyphenated_name() {
+        // Recorded S1 output dropped "anti-gravity" while resolving the correction.
+        let prompt = clean_prompt();
+        let input = "Now I'm dictating via the anti-gravity CLI with Gemini in the low second in the low setting";
+        assert!(validate_fidelity(input, "Now I'm dictating via the CLI with Gemini in the low setting.", &prompt).is_err());
+        assert!(validate_fidelity(input, "Now I'm dictating via the Antigravity CLI with Gemini in the low setting.", &prompt).is_ok());
+    }
+    #[test]
+    fn clean_editing_restores_a_swapped_phrase_but_keeps_other_edits() {
+        // Recorded S1 output swapped "cloud models" for "the local agent".
+        let prompt = clean_prompt();
+        let input = "So which means that we have to really go to the local models because cloud models are really bad and the local agent is also slow";
+        let output = "So we have to really go to the local models, because the local agent is really bad and the local agent is also slow.";
+        assert!(validate_fidelity(input, output, &prompt).is_err());
+        if let Ok((text, _)) = accept_cleanup(input, output, &prompt) {
+            assert!(text.contains("cloud models"), "{text}");
         }
     }
     #[test]

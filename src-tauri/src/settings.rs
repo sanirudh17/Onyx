@@ -105,7 +105,10 @@ pub struct Settings {
     #[serde(rename="promptAcpEffort",default="default_acp_effort")] pub prompt_acp_effort: String,
     /// Other apps' audio while dictating: "pause" (default), "mute", "lower" or "off".
     #[serde(rename="mediaWhileDictating",default="default_media_mode")] pub media_while_dictating: String,
+    /// On-device cleanup model id (see local_llm::MODELS).
+    #[serde(rename="localModel",default="default_local_model")] pub local_model: String,
 }
+fn default_local_model()->String {"s1-dev".into()}
 fn default_media_mode()->String {"pause".into()}
 fn default_prompt_model_mode()->String {"same".into()}
 fn default_ai_editing()->String {"clean".into()}
@@ -215,6 +218,7 @@ impl Default for Settings {
             prompt_acp_model: String::new(),
             prompt_acp_effort: default_acp_effort(),
             media_while_dictating: default_media_mode(),
+            local_model: default_local_model(),
         }
     }
 }
@@ -235,6 +239,9 @@ impl Settings {
             prompt.acp_agent = self.prompt_acp_agent.clone();
             prompt.acp_model = self.prompt_acp_model.clone();
             prompt.acp_effort = self.prompt_acp_effort.clone();
+        } else if self.ai_provider == "local" && !self.groq_api_key.trim().is_empty() {
+            // The on-device normalizer cannot rewrite into a prompt; use Groq.
+            prompt.ai_provider = "groq".into();
         }
         prompt
     }
@@ -328,6 +335,10 @@ mod tests {
         assert_eq!((prompt.ai_provider.as_str(), prompt.acp_agent.as_str(), prompt.acp_model.as_str()), ("acp", "claude", "opus"));
         assert_eq!(prompt.ai_model, "qwen/qwen3.8-27b");
         assert_eq!(s.ai_provider, "groq");
+        // On-device cleanup cannot do Prompt Mode: "same" falls back to Groq.
+        let mut local = Settings::default();
+        local.ai_provider = "local".into(); local.groq_api_key = "gsk_test".into();
+        assert_eq!(local.for_prompt_mode().ai_provider, "groq");
     }
     use super::*;
     #[test]

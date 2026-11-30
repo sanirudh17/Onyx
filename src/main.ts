@@ -58,6 +58,7 @@ interface Settings {
   promptAcpModel: string;
   promptAcpEffort: string;
   mediaWhileDictating: string;
+  localModel: string;
 }
 
 interface AppRule {
@@ -817,7 +818,7 @@ function syncGroqKeyInputs(value: string) {
 function updateAiKeyWarning() {
   // Tolerate a config written by an older build that has no key field at all: a throw here
   // would abort loadSettings and leave the whole window half-populated.
-  const missing = currentSettings.aiEnabled && currentSettings.aiProvider !== "acp" && !(currentSettings.groqApiKey || "").trim();
+  const missing = currentSettings.aiEnabled && currentSettings.aiProvider === "groq" && !(currentSettings.groqApiKey || "").trim();
   aiKeyMissingNote.classList.toggle("hidden", !missing);
   document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || !!(currentSettings.groqApiKey || "").trim());
 }
@@ -1299,15 +1300,72 @@ aiOff.addEventListener("click", () => {
 // AI provider: Groq (API key) or a local coding agent over ACP.
 const acpPicker = initAcpPicker(() => currentSettings, () => saveSettings());
 function setAiProvider(provider: string) {
-  const acp = provider === "acp";
-  currentSettings.aiProvider = acp ? "acp" : "groq";
-  document.getElementById("ai-provider-groq")!.classList.toggle("active", !acp);
-  document.getElementById("ai-provider-acp")!.classList.toggle("active", acp);
-  document.getElementById("ai-acp-row")!.classList.toggle("hidden", !acp);
-  document.getElementById("ai-groq-row")!.classList.toggle("hidden", acp);
-  document.getElementById("ai-model-settings")!.classList.toggle("hidden", acp);
+  const choice = provider === "acp" || provider === "local" ? provider : "groq";
+  currentSettings.aiProvider = choice;
+  for (const id of ["local", "groq", "acp"]) document.getElementById(`ai-provider-${id}`)!.classList.toggle("active", choice === id);
+  document.getElementById("ai-acp-row")!.classList.toggle("hidden", choice !== "acp");
+  document.getElementById("ai-local-row")!.classList.toggle("hidden", choice !== "local");
+  document.getElementById("ai-groq-row")!.classList.toggle("hidden", choice !== "groq");
+  document.getElementById("ai-model-settings")!.classList.toggle("hidden", choice !== "groq");
   updateAiKeyWarning();
+  if (choice === "local") void refreshLocalModel();
 }
+
+// On-device cleanup model (llama.cpp + S1-mini).
+const localModelSelect = document.getElementById("local-model-select") as HTMLSelectElement;
+const localModelDownload = document.getElementById("local-model-download") as HTMLButtonElement;
+const localModelDelete = document.getElementById("local-model-delete") as HTMLButtonElement;
+const localModelStatus = document.getElementById("local-model-status")!;
+let localDownloading = false;
+async function refreshLocalModel() {
+  if (!currentSettings) return;
+  const model = currentSettings.localModel || "s1-dev";
+  if (localModelSelect.value !== model) { localModelSelect.value = model; syncCustomSelectDisplay(localModelSelect); }
+  if (localDownloading) return;
+  try {
+    const status = await invoke<{ runtime: boolean; model: boolean; running: boolean; label: string; sizeMb: number }>("local_llm_status", { model });
+    const installed = status.runtime && status.model;
+    localModelDownload.classList.toggle("hidden", installed);
+    localModelDownload.textContent = `Download (${status.sizeMb} MB)`;
+    localModelDelete.classList.toggle("hidden", !status.model);
+    localModelStatus.classList.remove("warn");
+    localModelStatus.textContent = !installed ? `Download once to use ${status.label} on this PC.`
+      : status.running ? `${status.label} is ready.` : `${status.label} is installed. It starts in the background.`;
+  } catch (error) {
+    localModelStatus.textContent = String(error);
+  }
+}
+localModelSelect.addEventListener("change", () => {
+  currentSettings.localModel = localModelSelect.value;
+  saveSettings();
+  void refreshLocalModel();
+});
+localModelDownload.addEventListener("click", async () => {
+  localDownloading = true;
+  localModelDownload.disabled = true;
+  localModelStatus.textContent = "Downloading…";
+  try {
+    await invoke("download_local_llm", { model: currentSettings.localModel || "s1-dev" });
+    localModelStatus.textContent = "Downloaded. Starting the model…";
+  } catch (error) {
+    localModelStatus.classList.add("warn");
+    localModelStatus.textContent = `Download failed: ${error}`;
+  } finally {
+    localDownloading = false;
+    localModelDownload.disabled = false;
+    void refreshLocalModel();
+  }
+});
+localModelDelete.addEventListener("click", async () => {
+  await invoke("delete_local_llm", { model: currentSettings.localModel || "s1-dev" }).catch(() => {});
+  void refreshLocalModel();
+});
+listen<{ percent: number }>("download-progress", (event) => {
+  if (localDownloading) localModelStatus.textContent = `Downloading… ${Math.floor(event.payload.percent)}%`;
+});
+window.setInterval(() => {
+  if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
+}, 3000);
 // Other apps' audio while dictating (pause / mute / lower / nothing).
 const mediaButtons = [...document.querySelectorAll<HTMLButtonElement>("[data-media]")];
 function setMediaMode(mode: string) {
@@ -1354,6 +1412,10 @@ document.getElementById("prompt-provider-acp")!.addEventListener("click", setPro
 const promptModelSelect = document.getElementById("prompt-model-select") as HTMLSelectElement;
 promptModelSelect.addEventListener("change", () => { currentSettings.promptAiModel = promptModelSelect.value; saveSettings(); });
 
+document.getElementById("ai-provider-local")!.addEventListener("click", () => {
+  setAiProvider("local");
+  saveSettings();
+});
 document.getElementById("ai-provider-groq")!.addEventListener("click", () => {
   setAiProvider("groq");
   saveSettings();

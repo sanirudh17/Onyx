@@ -518,6 +518,10 @@ async fn save_settings(
     if agents_in_use(&old_settings) != agents_in_use(&settings) {
         typr_lib::acp::shutdown();
     }
+    if !(settings.ai_enabled && settings.ai_provider == "local") || old_settings.local_model != settings.local_model {
+        typr_lib::local_llm::shutdown();
+    }
+    typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
     typr_lib::acp::prewarm(&settings);
     state.recorder.learning.set_enabled(settings.learn_from_corrections);
 
@@ -652,6 +656,26 @@ async fn set_secondary_hotkey(app: tauri::AppHandle, state: State<'_, AppState>,
 #[tauri::command]
 fn clear_secondary_hotkey(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
     change_shortcuts(&app, &state, |s| s.hotkey_secondary.clear())?; Ok(())
+}
+
+/// On-device cleanup model: install state for the selected model.
+#[tauri::command]
+fn local_llm_status(state: State<AppState>, model: String) -> typr_lib::local_llm::Status {
+    typr_lib::local_llm::status(&state.app_dir, &model)
+}
+
+#[tauri::command]
+async fn download_local_llm(app: tauri::AppHandle, state: State<'_, AppState>, model: String) -> Result<(), String> {
+    let app_dir = state.app_dir.clone();
+    typr_lib::local_llm::download(app, &app_dir, &model).await?;
+    let settings = state.settings.lock().unwrap().clone();
+    typr_lib::local_llm::prewarm(app_dir, &settings);
+    Ok(())
+}
+
+#[tauri::command]
+fn delete_local_llm(state: State<AppState>, model: String) -> Result<(), String> {
+    typr_lib::local_llm::delete_model(&state.app_dir, &model)
 }
 
 /// Local coding agents Onyx can use for AI cleanup, with install state.
@@ -1279,6 +1303,7 @@ async fn do_toggle_recording(
                 .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
             typr_lib::acp::prewarm(&settings);
             typr_lib::media_control::suppress(&settings.media_while_dictating);
+            typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1332,6 +1357,7 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
         typr_lib::whisper_server::stop_server().await;
         typr_lib::gpu_guard::clear_clean_exit();
         typr_lib::acp::shutdown();
+        typr_lib::local_llm::shutdown();
         std::process::exit(0);
     }
 }
@@ -1410,6 +1436,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             acp_agents,
             acp_catalog,
+            local_llm_status,
+            download_local_llm,
+            delete_local_llm,
             window_material,
             get_overlay_snapshot,
             ack_overlay_frame,
@@ -1476,6 +1505,7 @@ fn main() {
         ])
         .setup(move |app| {
             typr_lib::acp::prewarm(&app.state::<AppState>().settings.lock().unwrap().clone());
+            typr_lib::local_llm::prewarm(app.state::<AppState>().app_dir.clone(), &app.state::<AppState>().settings.lock().unwrap().clone());
             // Recreate the startup entry under the new product name after upgrade.
             if app.state::<AppState>().settings.lock().unwrap().autostart {
                 let _ = app.autolaunch().enable();
@@ -1639,6 +1669,7 @@ fn main() {
                         });
                         typr_lib::gpu_guard::clear_clean_exit();
                         typr_lib::acp::shutdown();
+                        typr_lib::local_llm::shutdown();
                         std::process::exit(0);
                     }
                     _ => {}
@@ -1824,7 +1855,7 @@ fn main() {
                                             Some(&parakeet_dir),
                                             state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); }
+                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings); }
                                             Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }

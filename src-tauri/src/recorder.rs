@@ -830,7 +830,7 @@ impl Recorder {
             let ai_started_at = Instant::now();
             let llm = match tokio::time::timeout(
                 Duration::from_millis(budget),
-                ai_postprocess::postprocess_for_settings(settings, &replaced_stripped, &system_prompt),
+                ai_postprocess::postprocess_for_settings(settings, &replaced_stripped, &system_prompt, app_dir),
             )
             .await
             {
@@ -838,7 +838,7 @@ impl Recorder {
                     // Metadata only: timing/model/profile, never the dictated text itself.
                     // The result's model produced this text, which is not always the
                     // one selected in settings — a fallback retry must be visible in the log.
-                    let reference=ai_postprocess::vocabulary_validation_reference(&replaced_stripped,&result.text,&system_prompt);
+                    let reference=ai_postprocess::guard_reference(&replaced_stripped,&result.text,&system_prompt,&settings.ai_provider);
                     let guarded = guard_ai_output(result.text, &reference, &settings.ai_profile, app_dir);
                     if guarded.is_some() { crate::debug_log::log(
                         app_dir,
