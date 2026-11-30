@@ -56,6 +56,22 @@ fn require_editor_surface(process_name: &str, window_class: &str, focused_class:
 #[cfg(test)]
 mod copy_tests {
     use super::*;
+    /// Focus a text box, then: cargo test --lib live_focus_probe -- --ignored --nocapture
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_focus_probe() {
+        let delay: u64 = std::env::var("ONYX_PROBE_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(delay));
+        println!("{}", native::describe_focus());
+        let t = std::time::Instant::now();
+        for _ in 0..20 {
+            let r = prepare_observation();
+            println!("{:>5}ms {:?}", t.elapsed().as_millis(), r.as_ref().map(|o| o.baseline.chars().take(40).collect::<String>()));
+            if r.is_ok() { break; }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    }
     #[test]
     fn legacy_editors_require_text_role_and_writable_unprotected_state() {
         assert!(legacy_text_is_editable(42, 0));
@@ -133,6 +149,20 @@ fn insertion_anchor(before: &str, after: &str, inserted: &str) -> Option<(String
 pub fn prepare_observation() -> Result<Observation, String> {
     #[cfg(windows)] { native::prepare_observation() }
     #[cfg(not(windows))] { Err("Edit observation currently supports Windows.".into()) }
+}
+/// Chromium/Edge build a page's accessibility tree only after the first
+/// request, ~1 s later on a fresh tab (measured: Edge new-tab Copilot box
+/// failed for 1.1 s, then anchored). Retry while the user is still speaking.
+pub fn prepare_observation_patiently(limit: std::time::Duration) -> Result<Observation, String> {
+    let started = std::time::Instant::now();
+    loop {
+        match prepare_observation() {
+            Err(error) if error.contains("does not expose an editable") && started.elapsed() < limit => {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+            }
+            result => return result,
+        }
+    }
 }
 /// Connect the accessibility provider without reading the editor's contents.
 pub fn warm_observer() {
@@ -436,6 +466,31 @@ mod native {
                     suffix: after.GetText(MAX_DOCUMENT).map_err(err)?.to_string(),
                 },
             ))
+        }
+    }
+    /// Diagnostic: describe the focused element and its ancestors.
+    #[allow(dead_code)]
+    pub(crate) fn describe_focus() -> String {
+        let Ok(_com) = Apartment::new() else { return "no COM".into() };
+        unsafe {
+            let Ok(automation) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) else { return "no UIA".into() };
+            let Ok(mut element) = automation.GetFocusedElement() else { return "no focus".into() };
+            let Ok(walker) = automation.ControlViewWalker() else { return "no walker".into() };
+            let mut out = String::new();
+            for _ in 0..6 {
+                let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok()
+                    .map(|v| format!("value(ro={:?})", v.CurrentIsReadOnly().map(|b| b.as_bool()).ok()));
+                let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).is_ok();
+                out += &format!("  type={} class={:?} name={:?} focus={:?} {} text={} editable={:?}
+",
+                    element.CurrentControlType().map(|t| t.0).unwrap_or(-1),
+                    element.CurrentClassName().map(|c| c.to_string()).unwrap_or_default(),
+                    element.CurrentName().map(|c| c.to_string()).unwrap_or_default().chars().take(40).collect::<String>(),
+                    element.CurrentHasKeyboardFocus().map(|b| b.as_bool()).ok(),
+                    value.unwrap_or_default(), text, element_is_editable(&element));
+                match walker.GetParentElement(&element) { Ok(p) => element = p, Err(_) => break }
+            }
+            out
         }
     }
     pub(super) fn warm_observer() {

@@ -163,7 +163,8 @@ fn register_paste_last(app: &tauri::AppHandle, settings: &Settings) {
         println!("[Onyx] Paste-last shortcut {:?}", event.state);
         if event.state != ShortcutState::Released { return; }
         let state = app.state::<AppState>();
-        if state.recorder.get_state() != RecordingState::Ready { return; }
+        // Pasting the previous result never touches the active capture.
+        if !matches!(state.recorder.get_state(), RecordingState::Ready | RecordingState::Recording) { return; }
         let Some(text) = state.history.lock().unwrap().items.first().map(|item| item.text.clone()) else { return };
         let app = app.clone();
         std::thread::spawn(move || {

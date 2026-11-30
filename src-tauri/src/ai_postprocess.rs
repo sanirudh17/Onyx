@@ -684,7 +684,19 @@ pub fn preserve_raw_layout(source: &str, edited: &str) -> String {
     }
 }
 
+/// Double quotation marks the speaker did not dictate. Prompts forbid them
+/// (AGENTS.md); a model that adds them has usually rewritten the phrase too
+/// (measured S1: "the fluid version so so good" -> the "good" version).
+fn adds_quotation_marks(text: &str, cleaned: &str) -> bool {
+    let count = |s: &str| s.chars().filter(|c| matches!(c, '"' | '\u{201C}' | '\u{201D}')).count();
+    let spoken = text.to_lowercase();
+    count(cleaned) > count(text) && !spoken.contains("quote") && !spoken.contains("quotation")
+}
+
 fn accept_cleanup_inner(text: &str, cleaned: &str, system_prompt: &str) -> Result<(String, bool), String> {
+    if adds_quotation_marks(text, cleaned) {
+        return Err("AI post-process added quotation marks; using deterministic fallback".into());
+    }
     let restarted;
     let cleaned = if allows_restart_cleanup(system_prompt) {
         restarted = repair_spoken_restarts(cleaned);
@@ -2250,6 +2262,16 @@ mod tests {
         assert!(validate_fidelity(input, "Now I'm dictating via the CLI with Gemini in the low setting.", &prompt).is_err());
         assert!(validate_fidelity(input, "Now I'm dictating via the Antigravity CLI with Gemini in the low setting.", &prompt).is_ok());
     }
+    #[test]
+    fn added_quotation_marks_are_rejected_unless_dictated() {
+        let prompt = clean_prompt();
+        let raw = "I didn't even see the fluid version so so good";
+        assert!(accept_cleanup(raw, "I didn't even see the \"good\" version.", &prompt).is_err());
+        assert!(accept_cleanup(raw, "I didn't even see the fluid version, so good.", &prompt).is_ok());
+        assert!(!adds_quotation_marks("he said quote ship it unquote", "He said \"ship it\"."));
+        assert!(!adds_quotation_marks("it's \"done\"", "It's \"done\"."));
+    }
+
     #[test]
     fn wait_no_is_a_correction_marker_not_a_negation() {
         let prompt = clean_prompt();

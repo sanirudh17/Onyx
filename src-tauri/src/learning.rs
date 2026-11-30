@@ -119,6 +119,17 @@ impl Learning {
             let mut changed_at = Instant::now();
             let mut first_poll = true;
             let mut last_read = Instant::now();
+            // A chat box clears on Enter right after the user fixes a word.
+            // Learn from the last edited text that stayed put for a moment.
+            let settled_edit = |last: &str, changed_at: Instant, verified: bool| verified
+                && changed_at.elapsed() >= Duration::from_millis(500) && !same(last, &original);
+            let new_candidate = |edited: &str| crate::vocabulary::corrections(
+                &original, edited, settings.learning_max_phrase_chars as usize, &known,
+            ).into_iter().find(|c| !known.iter().any(|e| {
+                e.canonical_term.eq_ignore_ascii_case(&c.correct)
+                    && e.aliases.iter().any(|a| a.eq_ignore_ascii_case(&c.wrong))
+            }));
+            let mut found = None;
             while started.elapsed() < duration {
                 if !first_poll {
                     std::thread::sleep(Duration::from_millis(500));
@@ -134,8 +145,11 @@ impl Learning {
                     // Selection menus and browser rerendering can interrupt one
                     // poll. No foreign field is read; retry this same anchored
                     // target briefly instead of abandoning the whole session.
-                    Err(_) if last_read.elapsed() < Duration::from_secs(4) => continue,
-                    Err(_) => return,
+                    Err(_) if last_read.elapsed() < Duration::from_secs(4) && !settled_edit(&last, changed_at, verified) => continue,
+                    Err(_) => {
+                        if settled_edit(&last, changed_at, verified) { found = new_candidate(&last); break; }
+                        return;
+                    }
                 };
                 // Never infer corrections unless we first verified the actual
                 // insertion into this anchored field (UIPI may block paste).
@@ -149,6 +163,10 @@ impl Learning {
                     continue;
                 }
                 if passage != last {
+                    // Field emptied (message sent) after a settled edit.
+                    if passage.trim().is_empty() && settled_edit(&last, changed_at, verified) {
+                        found = new_candidate(&last); break;
+                    }
                     last = passage;
                     changed_at = Instant::now();
                     continue;
@@ -156,18 +174,14 @@ impl Learning {
                 if changed_at.elapsed() < Duration::from_millis(1200) || same(&last, &original) {
                     continue;
                 }
-                let candidates = crate::vocabulary::corrections(
-                    &original,
-                    &last,
-                    settings.learning_max_phrase_chars as usize,
-                    &known,
-                );
-                if let Some(candidate) = candidates.into_iter().find(|c| {
-                    !known.iter().any(|e| {
-                        e.canonical_term.eq_ignore_ascii_case(&c.correct)
-                            && e.aliases.iter().any(|a| a.eq_ignore_ascii_case(&c.wrong))
-                    })
-                }) {
+                // Settled edit without a new term (e.g. punctuation): keep watching.
+                if let Some(candidate) = new_candidate(&last) { found = Some(candidate); break; }
+            }
+            if found.is_none() && started.elapsed() >= duration && settled_edit(&last, changed_at, verified) {
+                found = new_candidate(&last);
+            }
+            {
+                if let Some(candidate) = found {
                     let mut slot = service.pending.lock().unwrap();
                     if !service.enabled.load(Ordering::SeqCst)
                         || service.generation.load(Ordering::SeqCst) != generation

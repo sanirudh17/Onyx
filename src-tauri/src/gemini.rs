@@ -36,8 +36,26 @@ fn thinking_for(model: &str, minimal_rejected: bool) -> Value {
 
 enum Failure { Retryable(String), Fatal(String) }
 
+/// Models that just answered "busy" or "over quota". The free tier stays busy
+/// for minutes; asking again on every dictation cost 1.5-4 s before the
+/// fallback answered (measured with gemini-3.8-flash).
+static BUSY: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+const BUSY_FOR: Duration = Duration::from_secs(120);
+
+fn is_busy(model: &str) -> bool {
+    let mut busy = BUSY.lock().unwrap();
+    busy.retain(|(_, since)| since.elapsed() < BUSY_FOR);
+    busy.iter().any(|(m, _)| m == model)
+}
+fn mark_busy(model: &str) {
+    let mut busy = BUSY.lock().unwrap();
+    busy.retain(|(m, _)| m != model);
+    busy.push((model.to_string(), Instant::now()));
+}
+
 async fn call(key: &str, model: &str, system: &str, user: &str, max_tokens: u32, deadline: Instant) -> Result<String, Failure> {
     let mut minimal_rejected = false;
+    let mut reconnected = false;
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() { return Err(Failure::Retryable(format!("{model} did not answer in time"))); }
@@ -49,9 +67,14 @@ async fn call(key: &str, model: &str, system: &str, user: &str, max_tokens: u32,
         let response = client()
             .post(format!("https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"))
             .header("x-goog-api-key", key.trim())
-            .json(&body).timeout(remaining).send().await
-            .map_err(|e| if e.is_timeout() { Failure::Retryable(format!("{model} did not answer in time")) }
-                else { Failure::Fatal(format!("Gemini request failed: {e}")) })?;
+            .json(&body).timeout(remaining).send().await;
+        let response = match response {
+            Ok(response) => response,
+            Err(e) if e.is_timeout() => return Err(Failure::Retryable(format!("{model} did not answer in time"))),
+            // A pooled connection the server already closed: one fresh retry.
+            Err(_) if !reconnected => { reconnected = true; continue; }
+            Err(e) => return Err(Failure::Retryable(format!("Gemini request failed: {e}"))),
+        };
         let status = response.status();
         let json: Value = response.json().await.unwrap_or(Value::Null);
         // Never log response bodies: they can contain the user's text.
@@ -85,12 +108,19 @@ pub async fn generate(key: &str, model: &str, system: &str, user: &str, max_toke
     if key.trim().is_empty() { return Err("Add a Google AI Studio API key in AI settings.".into()); }
     let started = Instant::now();
     let model = if model.trim().is_empty() { DEFAULT_MODEL } else { model.trim() };
+    if model != FALLBACK_MODEL && is_busy(model) {
+        return match call(key, FALLBACK_MODEL, system, user, max_tokens, started + budget).await {
+            Ok(text) => Ok((text, FALLBACK_MODEL.to_string())),
+            Err(Failure::Fatal(e) | Failure::Retryable(e)) => Err(format!("{model} is busy; fallback: {e}")),
+        };
+    }
     // Leave room for one fallback attempt inside the budget.
     let primary_deadline = started + budget.mul_f32(if model == FALLBACK_MODEL { 1.0 } else { 0.6 });
     match call(key, model, system, user, max_tokens, primary_deadline).await {
         Ok(text) => Ok((text, model.to_string())),
         Err(Failure::Fatal(error)) => Err(error),
         Err(Failure::Retryable(error)) if model != FALLBACK_MODEL => {
+            mark_busy(model);
             match call(key, FALLBACK_MODEL, system, user, max_tokens, started + budget).await {
                 Ok(text) => Ok((text, FALLBACK_MODEL.to_string())),
                 Err(Failure::Fatal(e) | Failure::Retryable(e)) => Err(format!("{error}; fallback: {e}")),
@@ -109,13 +139,16 @@ mod tests {
         assert_eq!(thinking_for("gemini-3.8-flash", true), json!({"thinkingLevel": "low"}));
         assert_eq!(thinking_for("gemini-2.5-flash", false), json!({"thinkingBudget": 0}));
         assert_eq!(MODELS[0].0, DEFAULT_MODEL);
+        assert!(!is_busy("gemini-test-model"));
+        mark_busy("gemini-test-model");
+        assert!(is_busy("gemini-test-model"));
     }
     /// ONYX_GEMINI_KEY=... cargo test --lib live_gemini -- --ignored --nocapture
     #[tokio::test]
     #[ignore]
     async fn live_gemini_generate() {
         let key = std::env::var("ONYX_GEMINI_KEY").unwrap();
-        for model in [DEFAULT_MODEL, "gemini-3.8-flash"] {
+        for model in [DEFAULT_MODEL, "gemini-3.8-flash", "gemini-3.8-flash"] {
             let t = Instant::now();
             let result = generate(&key, model, "Clean up dictated speech. Reply with only the cleaned text.",
                 "so um i need to send the the report by uh friday no wait make that thursday", 256, Duration::from_secs(8)).await;

@@ -220,7 +220,7 @@ impl Recorder {
         // actual before-paste anchor is still acquired afresh below.
         if self.learning.is_enabled() && !self.is_write_active() {
             *self.early_observation.lock().unwrap() = std::thread::Builder::new().name("typr-learning-anchor".into())
-                .spawn(|| { crate::selection::warm_observer(); crate::selection::prepare_observation() }).ok();
+                .spawn(|| { crate::selection::warm_observer(); crate::selection::prepare_observation_patiently(std::time::Duration::from_secs(3)) }).ok();
         }
         // 1. Transition state to Recording while holding the state lock briefly
         self.learning.cancel(app);
