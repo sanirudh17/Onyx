@@ -1,4 +1,4 @@
-import { audioIds, refreshAudioIds, playButton, moveNavMarker, syncSettingsMarker } from "./refresh";
+import { audioIds, refreshAudioIds, moveNavMarker, syncSettingsMarker, icon } from "./refresh";
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
@@ -421,6 +421,7 @@ function showPage(target: string) {
     next.addEventListener("animationend", () => next.classList.remove("page-enter"), { once: true });
   }
   moveNavMarker();
+  window.dispatchEvent(new CustomEvent("onyx:page", { detail: target }));
   if (target === "settings") syncSettingsMarker();
   if (target === "ai" || target === "recording") void refreshAiModels();
 }
@@ -2162,53 +2163,6 @@ function showUndoToast(
   };
 }
 
-// Flip a history card into an inline editor. Save persists via
-// update_transcription and re-renders; Cancel restores the read-only view.
-function enterEditMode(card: HTMLElement, item: TranscriptionItem) {
-  card.classList.add("editing");
-  card.innerHTML = "";
-
-  const ta = document.createElement("textarea");
-  ta.className = "feed-item-editor";
-  ta.value = item.text;
-
-  const editActions = document.createElement("div");
-  editActions.className = "feed-item-edit-actions";
-
-  const saveBtn = document.createElement("button");
-  saveBtn.className = "btn-primary";
-  saveBtn.textContent = "Save";
-
-  const cancelBtn = document.createElement("button");
-  cancelBtn.className = "btn-secondary";
-  cancelBtn.textContent = "Cancel";
-
-  editActions.appendChild(saveBtn);
-  editActions.appendChild(cancelBtn);
-  card.appendChild(ta);
-  card.appendChild(editActions);
-  ta.focus();
-
-  cancelBtn.onclick = () => loadHistory(false);
-
-  saveBtn.onclick = async () => {
-    const newText = ta.value.trim();
-    const oldText = item.text;
-    if (newText === oldText || newText === "") {
-      loadHistory(false);
-      return;
-    }
-    try {
-      await invoke("update_transcription", { id: item.id, text: newText });
-      item.text = newText;
-      item.word_count = newText.split(/\s+/).filter(Boolean).length;
-      loadHistory(false);
-    } catch (err) {
-      console.error(err);
-    }
-  };
-}
-
 function escapeHtml(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
@@ -2220,6 +2174,57 @@ function highlightMatches(text: string, query: string): string {
   if (!query) return esc;
   const q = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   return esc.replace(new RegExp(`(${q})`, "gi"), '<mark class="search-hl">$1</mark>');
+}
+
+let selectedHistoryId = "";
+let historyAudioOnly = false;
+function selectHistory(id: string) {
+  selectedHistoryId = id;
+  transcriptionFeed.querySelectorAll<HTMLElement>(".history-row").forEach((row) =>
+    row.classList.toggle("selected", row.dataset.id === id));
+  const item = cachedHistory?.items.find((i) => i.id === id);
+  window.dispatchEvent(new CustomEvent("onyx:history-select", { detail: item || null }));
+}
+function deleteHistoryItem(id: string) {
+  const epoch = historyEpoch;
+  const items2 = cachedHistory!.items;
+  const idx = items2.findIndex(i => i.id === id);
+  if (idx === -1) return;
+  const [removed] = items2.splice(idx, 1);
+  if (selectedHistoryId === id) selectHistory(items2[idx]?.id || items2[idx - 1]?.id || "");
+  loadHistory(false);
+  showUndoToast(
+    "Transcription deleted",
+    () => {
+      if (epoch !== historyEpoch) return;
+      cachedHistory!.items.splice(idx, 0, removed);
+      loadHistory(false);
+      selectHistory(removed.id);
+    },
+    () => {
+      if (epoch !== historyEpoch) return;
+      invoke("delete_transcription", { id: removed.id }).catch(err => console.error(err));
+    },
+  );
+}
+(window as unknown as Record<string, unknown>).__onyxHistory = {
+  delete: deleteHistoryItem,
+  reload: () => loadHistory(true),
+  update: (id: string, text: string) => {
+    const item = cachedHistory?.items.find((i) => i.id === id);
+    if (item) { item.text = text; item.word_count = text.split(/\s+/).filter(Boolean).length; }
+    loadHistory(false);
+    selectHistory(id);
+  },
+};
+for (const [id, audioOnly] of [["history-filter-all", false], ["history-filter-audio", true]] as const) {
+  document.getElementById(id)?.addEventListener("click", () => {
+    historyAudioOnly = audioOnly;
+    document.getElementById("history-filter-all")!.classList.toggle("active", !audioOnly);
+    document.getElementById("history-filter-audio")!.classList.toggle("active", audioOnly);
+    visibleHistoryCount = 50;
+    loadHistory(false);
+  });
 }
 
 async function loadHistory(forceFetch = true) {
@@ -2258,9 +2263,8 @@ async function loadHistory(forceFetch = true) {
   // Apply the search filter (case-insensitive substring); everything below
   // operates on the filtered set so stats/count/pagination reflect it.
   const query = historyQuery.trim().toLowerCase();
-  const filtered = query
-    ? history.items.filter(it => it.text.toLowerCase().includes(query))
-    : history.items;
+  const filtered = history.items.filter(it =>
+    (!query || it.text.toLowerCase().includes(query)) && (!historyAudioOnly || audioIds.has(it.id)));
 
   if (filtered.length === 0) {
     transcriptionFeed.innerHTML = `<div style="color: var(--text-tertiary); font-size: 13px; text-align: center; padding: 20px;">No transcriptions match &ldquo;${escapeHtml(historyQuery.trim())}&rdquo;.</div>`;
@@ -2282,6 +2286,22 @@ async function loadHistory(forceFetch = true) {
   const itemsToRender = filtered.slice(0, visibleHistoryCount);
   const groups = new Map<string, typeof history.items>();
   
+  const dayKeyOf = (item: TranscriptionItem) => {
+    const date = new Date(item.timestamp * 1000);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(yesterday.getDate() - 1);
+    if (date.toDateString() === today.toDateString()) return "Today";
+    if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+    return date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+  };
+  const dayTotals = new Map<string, { count: number; words: number }>();
+  filtered.forEach((item) => {
+    const key = dayKeyOf(item);
+    const total = dayTotals.get(key) || { count: 0, words: 0 };
+    total.count++; total.words += item.word_count;
+    dayTotals.set(key, total);
+  });
   itemsToRender.forEach(item => {
     const date = new Date(item.timestamp * 1000);
     const today = new Date();
@@ -2306,78 +2326,42 @@ async function loadHistory(forceFetch = true) {
   for (const [groupName, items] of groups.entries()) {
     const header = document.createElement("div");
     header.className = "feed-day";
-    header.textContent = groupName;
+    const total = dayTotals.get(groupName) || { count: items.length, words: 0 };
+    header.innerHTML = `<span>${escapeHtml(groupName)}</span><span class="feed-day-meta">${total.count} · ${total.words.toLocaleString()} words</span>`;
     transcriptionFeed.appendChild(header);
 
     items.forEach(item => {
       const date = new Date(item.timestamp * 1000);
       const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
-      const el = document.createElement("div");
-      el.className = "feed-item";
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "history-row";
       el.dataset.id = item.id;
+      el.classList.toggle("selected", item.id === selectedHistoryId);
 
-      const timeEl = document.createElement("div");
-      timeEl.className = "feed-item-time";
+      const timeEl = document.createElement("span");
+      timeEl.className = "history-row-time";
       timeEl.textContent = timeStr;
 
-      const textEl = document.createElement("div");
-      textEl.className = "feed-item-text";
-      if (query) {
-        textEl.innerHTML = highlightMatches(item.text, query);
-      } else {
-        textEl.textContent = item.text;
+      const textEl = document.createElement("span");
+      textEl.className = "history-row-text";
+      if (query) textEl.innerHTML = highlightMatches(item.text, query);
+      else textEl.textContent = item.text;
+
+      const meta = document.createElement("span");
+      meta.className = "history-row-meta";
+      meta.textContent = `${item.word_count.toLocaleString()} words`;
+      if (audioIds.has(item.id)) {
+        const badge = document.createElement("span");
+        badge.className = "history-row-audio";
+        badge.title = "Recording kept";
+        badge.appendChild(icon("AudioWave01Icon", 13));
+        meta.prepend(badge);
       }
 
-      const actions = document.createElement("div");
-      actions.className = "feed-item-actions";
-
-      const copyBtn = document.createElement("button");
-      copyBtn.className = "btn-primary feed-item-copy-btn";
-      copyBtn.textContent = "Copy";
-      copyBtn.onclick = () => {
-        navigator.clipboard.writeText(item.text);
-        copyBtn.textContent = "Copied";
-        setTimeout(() => copyBtn.textContent = "Copy", 2000);
-      };
-
-      const editBtn = document.createElement("button");
-      editBtn.className = "btn-secondary feed-item-edit-btn";
-      editBtn.textContent = "Edit";
-      editBtn.onclick = () => enterEditMode(el, item);
-
-      const delBtn = document.createElement("button");
-      delBtn.className = "btn-secondary feed-item-del-btn";
-      delBtn.textContent = "Delete";
-      delBtn.onclick = () => {
-        const epoch = historyEpoch;
-        const items2 = cachedHistory!.items;
-        const idx = items2.findIndex(i => i.id === item.id);
-        if (idx === -1) return;
-        const [removed] = items2.splice(idx, 1);
-        loadHistory(false);
-        showUndoToast(
-          "Transcription deleted",
-          () => {
-            if (epoch !== historyEpoch) return;
-            cachedHistory!.items.splice(idx, 0, removed);
-            loadHistory(false);
-          },
-          () => {
-            if (epoch !== historyEpoch) return;
-            invoke("delete_transcription", { id: removed.id }).catch(err => console.error(err));
-          },
-        );
-      };
-
-      if (audioIds.has(item.id)) actions.appendChild(playButton(item.id));
-      actions.appendChild(copyBtn);
-      actions.appendChild(editBtn);
-      actions.appendChild(delBtn);
-
-      el.appendChild(timeEl);
-      el.appendChild(textEl);
-      el.appendChild(actions);
+      el.append(timeEl, textEl, meta);
+      el.addEventListener("click", () => selectHistory(item.id));
       transcriptionFeed.appendChild(el);
     });
   }
@@ -2396,7 +2380,12 @@ async function loadHistory(forceFetch = true) {
     transcriptionFeed.appendChild(loadMoreBtn);
   }
 
-  statWords.textContent = totalWords.toLocaleString();
+  if (!filtered.some((i) => i.id === selectedHistoryId)) selectHistory(filtered[0]?.id || "");
+  else selectHistory(selectedHistoryId);
+  const summary = document.getElementById("history-summary");
+  if (summary) summary.textContent = `${filtered.length.toLocaleString()} dictation${filtered.length === 1 ? "" : "s"}`;
+  statWords.textContent = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(totalWords);
+  statWords.title = `${totalWords.toLocaleString()} words`;
   statCount.textContent = filtered.length.toLocaleString();
   
   // Standard calculation: (Characters / 5) / (Time in minutes)
