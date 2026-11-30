@@ -544,11 +544,13 @@ async fn save_settings(
         let mut used = Vec::new();
         if s.ai_enabled && s.ai_provider == "acp" { used.push(s.acp_agent.clone()); }
         if s.ai_enabled && s.prompt_model_mode == "custom" && s.prompt_provider == "acp" { used.push(s.prompt_acp_agent.clone()); }
+        if s.write_enabled && s.write_provider == "acp" { used.push(s.write_acp_agent.clone()); }
         used.sort(); used.dedup(); used
     };
     if agents_in_use(&old_settings) != agents_in_use(&settings) {
         typr_lib::acp::shutdown();
     }
+    typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
     if old_settings.paste_last_enabled != settings.paste_last_enabled {
         if settings.paste_last_enabled { register_paste_last(&app, &settings); }
         else { let _ = app.global_shortcut().unregister(PASTE_LAST_HOTKEY); }
@@ -1339,6 +1341,7 @@ async fn do_toggle_recording(
             typr_lib::acp::prewarm(&settings);
             typr_lib::media_control::suppress(&settings.media_while_dictating);
             typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
+            typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1890,7 +1893,7 @@ fn main() {
                                             Some(&parakeet_dir),
                                             state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings); }
+                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings); typr_lib::pause_skip::set_enabled(settings.skip_long_pauses); }
                                             Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }

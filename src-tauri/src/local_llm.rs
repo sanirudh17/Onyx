@@ -152,7 +152,7 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
     let mut command = Command::new(server_exe(app_dir));
     command.current_dir(runtime_dir(app_dir))
         .args(["-m"]).arg(model_path(app_dir, model))
-        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-ngl", "99", "-c", "4096", "--parallel", "1",
+        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-ngl", "99", "-c", "2048", "--parallel", "1",
             "--jinja", "--chat-template-kwargs", r#"{"enable_thinking":false}"#, "--temp", "0", "--no-webui"])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }

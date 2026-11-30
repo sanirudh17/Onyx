@@ -77,6 +77,9 @@ pub async fn rewrite(
     if instruction.chars().count() > 2000 {
         return Err("Keep the editing instruction shorter. Your selected text was kept.".into());
     }
+    if settings.write_provider == "acp" {
+        return rewrite_with_agent(original, instruction, previous_instruction, settings, cancel).await;
+    }
     let model = crate::ai_models::effective_model(&settings.groq_api_key,
         crate::ai_postprocess::resolve_model(if settings.write_model.trim().is_empty() {
             &settings.ai_model
@@ -136,9 +139,62 @@ pub async fn rewrite(
     }
 }
 
+/// Write Mode through a local coding agent (ACP), with the same edit prompt
+/// and the same output checks as the Groq path.
+async fn rewrite_with_agent(
+    original: &str,
+    instruction: &str,
+    previous_instruction: Option<&str>,
+    settings: &Settings,
+    cancel: &Cancellation,
+) -> Result<String, String> {
+    let target = crate::acp::Target {
+        agent: settings.write_acp_agent.clone(),
+        model: settings.write_acp_model.clone(),
+        effort: settings.write_acp_effort.clone(),
+    };
+    let prompt = format!("{EDIT_PROMPT}{}\n\n{}", crate::acp::AGENT_CONTRACT,
+        editing_payload(original, instruction, previous_instruction));
+    let request = async {
+        let reply = crate::acp::complete(&target, &prompt).await
+            .map_err(|error| format!("Write Mode's agent failed ({error}). Your selected text was kept."))?;
+        let output = crate::acp::extract_marked(&reply);
+        if output.trim().is_empty()
+            || crate::ai_postprocess::has_reasoning_leak(&output)
+            || output.chars().count() > 16000
+            || (crate::ai_postprocess::is_refusal(&output) && !crate::ai_postprocess::is_refusal(original))
+        {
+            return Err("Write Mode received an invalid edit. Your selected text was kept.".into());
+        }
+        Ok(output)
+    };
+    tokio::select! {
+        result = tokio::time::timeout(std::time::Duration::from_secs(60), request) => {
+            cancel.check()?;
+            result.map_err(|_| "Write Mode's agent did not answer in time. Your selected text was kept.".to_string())?
+        }
+        _ = cancel.notify.notified() => Err("Write Mode cancelled. Your selected text was kept.".into()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// ONYX_ACP_AGENT=claude [ONYX_ACP_MODEL=haiku] cargo test --lib live_write_agent -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_write_agent_rewrite() {
+        let mut settings = Settings::default();
+        settings.write_provider = "acp".into();
+        settings.write_acp_agent = std::env::var("ONYX_ACP_AGENT").unwrap_or_else(|_| "claude".into());
+        settings.write_acp_model = std::env::var("ONYX_ACP_MODEL").unwrap_or_default();
+        settings.write_acp_effort = "low".into();
+        let started = std::time::Instant::now();
+        let edited = rewrite("hey can u send me the report asap i need it for the meeting", "Make this polite and formal",
+            None, &settings, &Cancellation::default()).await.unwrap();
+        println!("{}ms -> {edited}", started.elapsed().as_millis());
+        assert!(!edited.trim().is_empty());
+    }
     #[test] fn follow_up_edits_use_current_text_and_separate_latest_instruction() {
         let payload=editing_payload("- Revised first item\n- Revised second item", "Make the second item shorter", Some("Use two bullet points"));
         assert_eq!(payload["edit_instruction"], "Make the second item shorter");

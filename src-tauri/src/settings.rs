@@ -109,6 +109,13 @@ pub struct Settings {
     #[serde(rename="localModel",default="default_local_model")] pub local_model: String,
     /// Ctrl+Alt+V pastes the most recent dictation again (from Hex).
     #[serde(rename="pasteLastEnabled",default="default_true")] pub paste_last_enabled: bool,
+    /// Shorten long silences before recognition (from Hex).
+    #[serde(rename="skipLongPauses",default="default_true")] pub skip_long_pauses: bool,
+    /// Write Mode provider: "groq" or "acp" (a local coding agent).
+    #[serde(rename="writeProvider",default="default_ai_provider")] pub write_provider: String,
+    #[serde(rename="writeAcpAgent",default="default_acp_agent")] pub write_acp_agent: String,
+    #[serde(rename="writeAcpModel",default)] pub write_acp_model: String,
+    #[serde(rename="writeAcpEffort",default="default_acp_effort")] pub write_acp_effort: String,
 }
 fn default_local_model()->String {"s1-dev".into()}
 fn default_media_mode()->String {"pause".into()}
@@ -222,6 +229,11 @@ impl Default for Settings {
             media_while_dictating: default_media_mode(),
             local_model: default_local_model(),
             paste_last_enabled: true,
+            skip_long_pauses: true,
+            write_provider: default_ai_provider(),
+            write_acp_agent: default_acp_agent(),
+            write_acp_model: String::new(),
+            write_acp_effort: default_acp_effort(),
         }
     }
 }

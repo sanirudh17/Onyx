@@ -528,10 +528,12 @@ mod tests {
         let started = std::time::Instant::now();
         prewarm(&dir).unwrap();
         println!("load {}ms", started.elapsed().as_millis());
-        let started = std::time::Instant::now();
-        let text = transcribe_parakeet(&dir, &wav).await.unwrap();
-        println!("decode {}ms -> {text}", started.elapsed().as_millis());
-        assert!(!text.trim().is_empty());
+        for round in 0..3 {
+            let started = std::time::Instant::now();
+            let text = transcribe_parakeet(&dir, &wav).await.unwrap();
+            println!("decode {round}: {}ms -> {text}", started.elapsed().as_millis());
+            assert!(!text.trim().is_empty());
+        }
     }
 
     fn result(text: &str, tokens: &[&str], timestamps: &[f32]) -> sherpa_onnx::OfflineRecognizerResult {

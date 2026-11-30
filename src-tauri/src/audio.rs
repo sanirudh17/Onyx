@@ -551,6 +551,13 @@ impl AudioRecorder {
         let mut resampled = self.stopped_pcm.lock().unwrap().as_ref().cloned()
             .unwrap_or_else(|| resample(&downmix_to_mono(&samples, self.source_channels), self.source_sample_rate, 16_000));
         let diagnostics = process_speech_audio_chain(&mut resampled, 16000, FIXED_INPUT_GAIN_DB);
+        // Skip long pauses: less audio to recognize, same words.
+        if crate::pause_skip::enabled() {
+            if let Some(kept) = crate::pause_skip::skip_long_pauses(&resampled) {
+                println!("[Onyx] Skipped {} ms of long pauses", (resampled.len() - kept.len()) / 16);
+                resampled = kept;
+            }
+        }
         // Measured BEFORE the padding below: how loud is the last 150 ms of what was actually
         // captured, relative to the clip's speech level? ~1.0x = the capture ended mid-speech
         // (cut off at the source); ~0.1x or lower = the last word was captured in full.

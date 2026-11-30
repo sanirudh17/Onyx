@@ -132,7 +132,11 @@ impl Recorder {
 
     pub async fn start_write(&self, app: &AppHandle, settings: &Settings, app_dir: &PathBuf) -> Result<(), String> {
         if !settings.write_enabled { return Err("Enable Write Mode in Recording settings first.".into()); }
-        if settings.groq_api_key.trim().is_empty() { return Err("Add a Groq API key in Write Mode settings to begin editing.".into()); }
+        if settings.write_provider != "acp" && settings.groq_api_key.trim().is_empty() { return Err("Add a Groq API key in Write Mode settings to begin editing.".into()); }
+        if settings.write_provider == "acp" {
+            crate::acp::prewarm_target(crate::acp::Target { agent: settings.write_acp_agent.clone(),
+                model: settings.write_acp_model.clone(), effort: settings.write_acp_effort.clone() });
+        }
         let cancellation = crate::write_mode::Cancellation::default();
         {
             let mut state = self.state.lock().unwrap();
@@ -285,13 +289,12 @@ impl Recorder {
                 transcribe_parakeet::request_prewarm(&model_dir);
             }
         }
-        // Fluid Speech Pro is CPU-only: decode completed chunks while the user
-        // speaks so release waits only for the final chunk.
+        // Sherpa buffered decoding stays opt-in: measured slower than one batch
+        // decode for Fluid Speech Pro on CPU (3.5-4.3 s vs ~1.7 s for 5 s clips).
         let buffered_env = std::env::var("TYPR_PARAKEET_BUFFERED").map(|v| v == "1").unwrap_or(false);
         if engine == "parakeet" && !self.is_write_active() {
             if let Some(model_dir) = parakeet_model_dir.filter(|dir| dir.file_name().is_some_and(|name|
-                name == transcribe_parakeet::model_dir_name("fluid-pro")
-                || (buffered_env && name == transcribe_parakeet::model_dir_name("v3")))) {
+                buffered_env && name == transcribe_parakeet::model_dir_name("v3"))) {
                 match transcribe_parakeet::start_live_session(model_dir, self.audio_recorder.clone()) {
                     Ok(session) => {
                         *self.parakeet_session.lock().unwrap() = Some(session);

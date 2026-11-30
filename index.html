@@ -808,6 +808,18 @@
                 </div>
               </div>
             </div>
+            <div class="setting-row">
+              <div class="setting-label">
+                <span class="label-text">Skip long pauses</span>
+                <span class="label-hint">Shorten long silences before your speech is turned into text, so dictations with thinking pauses paste sooner. Your words are kept.</span>
+              </div>
+              <div class="setting-control">
+                <div class="toggle-group">
+                  <button id="skip-pauses-off" class="toggle-btn">Off</button>
+                  <button id="skip-pauses-on" class="toggle-btn active">On</button>
+                </div>
+              </div>
+            </div>
             </div>
           </div>
           <div class="settings-group">
@@ -894,10 +906,25 @@
                 </div>
                 <p id="write-hotkey-status" class="hotkey-status settings-note" role="status" aria-live="polite"></p>
                 <div class="setting-row">
+                  <div class="setting-label"><span class="label-text">Editing provider</span><span class="label-hint">Groq is fastest. A local agent uses your Claude Code, Codex, OpenCode, Antigravity, Pi or Grok Build sign-in, with its own model and effort.</span></div>
+                  <div class="setting-control"><div class="toggle-group"><button id="write-provider-groq" class="toggle-btn active">Groq cloud</button><button id="write-provider-acp" class="toggle-btn">Local agent</button></div></div>
+                </div>
+                <div class="setting-row hidden" id="write-acp-row">
+                  <div class="setting-label"><span class="label-text">Editing agent &amp; model</span></div>
+                  <div class="setting-control ai-model-control">
+                    <button id="write-acp-trigger" class="acp-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
+                      <span class="acp-badge" id="write-acp-trigger-badge" aria-hidden="true"></span>
+                      <span class="acp-trigger-text" id="write-acp-trigger-text">Choose an agent</span>
+                      <svg class="acp-trigger-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                    </button>
+                    <p id="write-acp-status" class="ai-model-status" role="status" aria-live="polite"></p>
+                  </div>
+                </div>
+                <div class="setting-row" id="write-groq-key-row">
                   <div class="setting-label"><label for="write-groq-key" class="label-text">Groq API key</label><span class="label-hint">Required for rewriting. Shared with AI cleanup and the Cloud engine.</span></div>
                   <div class="setting-control"><input type="password" id="write-groq-key" placeholder="gsk_..." autocomplete="off" spellcheck="false" /></div>
                 </div>
-                <div class="setting-row">
+                <div class="setting-row" id="write-groq-model-row">
                   <div class="setting-label"><label for="write-model-select" class="label-text">Editing model</label><span class="label-hint">Choose a separate model for rewrites. Write Mode works even when cleanup is off.</span></div>
                   <div class="setting-control ai-model-control">
                     <div class="ai-model-picker">
@@ -908,7 +935,7 @@
                   </div>
                 </div>
                 <p class="settings-note">Try &ldquo;Make this more polite&rdquo; or &ldquo;Shorten this to two sentences.&rdquo; Keep the field focused while Onyx edits. Your clipboard is restored afterward.</p>
-                <p class="settings-note">The selected text and spoken instruction are sent to Groq for editing. Rewritten text is kept out of dictation history. To undo an edit, press Ctrl+Z in the edited app; no highlighting is needed.</p>
+                <p class="settings-note">The selected text and spoken instruction are sent to the editing provider (Groq, or the local agent you chose). Rewritten text is kept out of dictation history. To undo an edit, press Ctrl+Z in the edited app; no highlighting is needed.</p>
                 <p id="write-key-note" class="settings-note hidden">Paste your Groq API key above to start editing.</p>
               </div>
               <p id="write-status" class="hotkey-status settings-note" role="status" aria-live="polite"></p>

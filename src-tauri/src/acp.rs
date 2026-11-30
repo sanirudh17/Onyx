@@ -439,7 +439,7 @@ pub fn prewarm(settings: &crate::settings::Settings) {
     else if settings.ai_profile == "prompt" && prompt.ai_provider == "acp" && settings.prompt_model_mode != "custom" { prewarm_target(Target::from_settings(settings)); }
 }
 
-fn prewarm_target(target: Target) {
+pub fn prewarm_target(target: Target) {
     tauri::async_runtime::spawn(async move {
         if let Ok(agent) = agent(&target.agent).await {
             if let Err(error) = ensure_prepared(&agent, &target.model, &target.effort).await {

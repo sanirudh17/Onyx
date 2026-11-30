@@ -223,6 +223,17 @@ impl ChunkPlanner {
             overlaps_previous: false, silence_run: 0, finished: false }
     }
 
+    /// Shorter chunks for capture-time decoding: a pause after `arm_secs`
+    /// ends a chunk, and `force_secs` is the hard limit. Typical 8-15 s
+    /// dictations are then mostly decoded before the hotkey is released.
+    pub(crate) fn with_limits(sample_rate: u32, arm_secs: f32, force_secs: f32) -> Self {
+        let sr = sample_rate.max(1) as f32;
+        let mut planner = Self::new(sample_rate);
+        planner.arm = (arm_secs.max(2.0) * sr) as usize;
+        planner.force_cut = (force_secs.max(arm_secs + 2.0) * sr) as usize;
+        planner
+    }
+
     pub(crate) fn advance(&mut self, samples: &[f32], finished: bool) -> Vec<(std::ops::Range<usize>, bool)> {
         if self.finished { return Vec::new(); }
         let mut out = Vec::new();

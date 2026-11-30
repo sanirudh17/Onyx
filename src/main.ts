@@ -60,6 +60,11 @@ interface Settings {
   mediaWhileDictating: string;
   localModel: string;
   pasteLastEnabled: boolean;
+  skipLongPauses: boolean;
+  writeProvider: string;
+  writeAcpAgent: string;
+  writeAcpModel: string;
+  writeAcpEffort: string;
 }
 
 interface AppRule {
@@ -573,6 +578,8 @@ async function loadSettings() {
   setAiEditing(currentSettings.aiEditing || "clean");
   setMediaMode(currentSettings.mediaWhileDictating || "pause");
   setPasteLast(currentSettings.pasteLastEnabled !== false);
+  setSkipPauses(currentSettings.skipLongPauses !== false);
+  setWriteProvider(currentSettings.writeProvider || "groq");
   renderPromptModel();
   setAiModel(currentSettings.aiModel || AI_MODEL_DEFAULT);
   renderWriteMode();
@@ -822,7 +829,7 @@ function updateAiKeyWarning() {
   // would abort loadSettings and leave the whole window half-populated.
   const missing = currentSettings.aiEnabled && currentSettings.aiProvider === "groq" && !(currentSettings.groqApiKey || "").trim();
   aiKeyMissingNote.classList.toggle("hidden", !missing);
-  document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || !!(currentSettings.groqApiKey || "").trim());
+  document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || currentSettings.writeProvider === "acp" || !!(currentSettings.groqApiKey || "").trim());
 }
 
 // Appearance — the default is System (platform convention: Apple HIG, Material,
@@ -1368,6 +1375,34 @@ listen<{ percent: number }>("download-progress", (event) => {
 window.setInterval(() => {
   if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
 }, 3000);
+// Write Mode provider: Groq or a local agent with its own model and effort.
+const writePicker = initAcpPicker(() => currentSettings, () => saveSettings(), {
+  prefix: "write-acp",
+  keys: { aiProvider: "writeProvider", acpAgent: "writeAcpAgent", acpModel: "writeAcpModel", acpEffort: "writeAcpEffort" },
+});
+function setWriteProvider(provider: string) {
+  const acp = provider === "acp";
+  currentSettings.writeProvider = acp ? "acp" : "groq";
+  document.getElementById("write-provider-groq")!.classList.toggle("active", !acp);
+  document.getElementById("write-provider-acp")!.classList.toggle("active", acp);
+  document.getElementById("write-acp-row")!.classList.toggle("hidden", !acp);
+  document.getElementById("write-groq-key-row")!.classList.toggle("hidden", acp);
+  document.getElementById("write-groq-model-row")!.classList.toggle("hidden", acp);
+  updateAiKeyWarning();
+  if (acp) writePicker.refresh();
+}
+document.getElementById("write-provider-groq")!.addEventListener("click", () => { setWriteProvider("groq"); saveSettings(); });
+document.getElementById("write-provider-acp")!.addEventListener("click", () => { setWriteProvider("acp"); saveSettings(); });
+
+// Skip long pauses before recognition.
+function setSkipPauses(enabled: boolean) {
+  currentSettings.skipLongPauses = enabled;
+  document.getElementById("skip-pauses-on")!.classList.toggle("active", enabled);
+  document.getElementById("skip-pauses-off")!.classList.toggle("active", !enabled);
+}
+document.getElementById("skip-pauses-on")!.addEventListener("click", () => { setSkipPauses(true); saveSettings(); });
+document.getElementById("skip-pauses-off")!.addEventListener("click", () => { setSkipPauses(false); saveSettings(); });
+
 // Ctrl+Alt+V pastes the most recent dictation again.
 function setPasteLast(enabled: boolean) {
   currentSettings.pasteLastEnabled = enabled;

@@ -106,8 +106,11 @@ pub fn cancel_preparation() {
 fn standby_allowed(total: u64, free: u64, incoming: u64) -> bool {
     // A nominal 6 GB adapter can report slightly less than 6 GiB usable.
     // The live free-space check is authoritative; 4 GB adapters remain excluded.
+    // Keep generous headroom (compute buffers, the on-device AI server, the
+    // desktop): when weights do not fit, Vulkan places them in system memory
+    // and a 2.4 GB model like Cohere becomes several times slower.
     total >= 5 * 1024 * 1024 * 1024 && incoming > 0
-        && free >= incoming.saturating_add(incoming / 4).saturating_add(512 * 1024 * 1024)
+        && free >= incoming.saturating_add(incoming / 2).saturating_add(1024 * 1024 * 1024)
 }
 fn standby_age_ok(age: std::time::Duration) -> bool { age < std::time::Duration::from_secs(180) }
 static PREPARING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -219,8 +222,10 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
         // chunker's forced-cut length). Without it, the first long dictation
         // after loading paid a one-time kernel/pipeline compile: 22 s for a
         // 70 s Cohere capture vs ~2 s once warm (measured, RTX 4050/Vulkan).
+        // Only Cohere's autoregressive decoder benefits; streaming Parakeet
+        // would just delay the first dictation after launch.
         let long_first = !loaded.warmed && matches!(loaded.device_type, DeviceType::Gpu | DeviceType::Igpu)
-            && std::env::var("TYPR_SHORT_WARMUP").is_err();
+            && loaded.model.arch().contains("cohere") && std::env::var("TYPR_SHORT_WARMUP").is_err();
         let lengths: &[usize] = if long_first { &[24_000, 400_000] } else { &[24_000] };
         for &samples in lengths {
             if selection.is_some_and(|dir| !still_selected(dir)) { return Ok(()); }
@@ -568,7 +573,7 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
         .map_err(|e| format!("Could not start the local speech decoder: {e}"))?;
     let mut resampler = crate::audio::StreamingResampler::new(source_rate, 16_000);
     let mut filter = crate::audio::StreamingPreprocessor::new(16_000, 0.0);
-    let mut planner = crate::audio_chunker::ChunkPlanner::new(16_000);
+    let mut planner = crate::audio_chunker::ChunkPlanner::with_limits(16_000, 6.0, 15.0);
     let (mut samples, mut planning) = (Vec::<f32>::new(), Vec::<f32>::new());
     let mut parts = Vec::new();
     let mut cursor = 0;
@@ -591,6 +596,9 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
             if cancel.load(Ordering::Acquire) { return Err("Buffered recognition cancelled".into()); }
             let mut audio = samples[range].to_vec();
             crate::audio::process_speech_audio_chain(&mut audio, 16_000, crate::audio::FIXED_INPUT_GAIN_DB);
+            if crate::pause_skip::enabled() {
+                if let Some(kept) = crate::pause_skip::skip_long_pauses(&audio) { audio = kept; }
+            }
             let chunk_started = std::time::Instant::now();
             let part = recognize_chunk_tolerant(&audio,
                 |chunk| session.run(chunk, &options).map(|r| r.text)
@@ -681,6 +689,24 @@ mod tests {
         let text = rt.block_on(transcribe(&dir, &wav)).unwrap();
         println!("first batch after prewarm {}ms: {}", started.elapsed().as_millis(), text.chars().take(80).collect::<String>());
     }
+    /// ONYX_GGUF_DIR ONYX_WARM_WAV ONYX_TEST_WAV: first real dictation after a speech warm-up.
+    #[test]
+    #[ignore]
+    fn live_speech_warmup_first_dictation() {
+        let dir = PathBuf::from(std::env::var("ONYX_GGUF_DIR").unwrap());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        prewarm(&dir).unwrap();
+        if let Ok(warm) = std::env::var("ONYX_WARM_WAV") {
+            let t = std::time::Instant::now();
+            let text = rt.block_on(transcribe(&dir, &PathBuf::from(warm))).unwrap();
+            println!("speech warm-up {}ms -> {text}", t.elapsed().as_millis());
+        }
+        for round in 0..2 {
+            let t = std::time::Instant::now();
+            let text = rt.block_on(transcribe(&dir, &PathBuf::from(std::env::var("ONYX_TEST_WAV").unwrap()))).unwrap();
+            println!("dictation {round}: {}ms -> {text}", t.elapsed().as_millis());
+        }
+    }
     #[test]
     #[ignore]
     fn live_buffered_matches_batch_and_cuts_release_latency() {
@@ -742,8 +768,9 @@ mod tests {
     #[test]
     fn standby_requires_known_large_gpu_and_free_headroom() {
         const GIB: u64 = 1024 * 1024 * 1024;
-        assert!(standby_allowed(6 * GIB, 4 * GIB, 2 * GIB));
-        assert!(standby_allowed(6 * GIB - 3 * 1024 * 1024, 4 * GIB, 2 * GIB));
+        assert!(standby_allowed(6 * GIB, 4 * GIB + GIB / 2, 2 * GIB - GIB / 2));
+        assert!(!standby_allowed(6 * GIB, 3 * GIB, 2 * GIB));
+        assert!(standby_allowed(6 * GIB - 3 * 1024 * 1024, 5 * GIB, GIB));
         assert!(!standby_allowed(4 * GIB, 4 * GIB, GIB));
         assert!(!standby_allowed(6 * GIB, GIB, GIB));
         assert!(!standby_allowed(0, 0, 0));
