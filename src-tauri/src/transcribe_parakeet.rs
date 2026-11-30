@@ -25,7 +25,6 @@ use std::sync::Mutex;
 pub fn model_dir_name(variant: &str) -> &'static str {
     match variant {
         "unified-en" => "parakeet-unified-en-0.6b-gguf",
-        "fluid-pro" => FLUID_PRO_DIR,
         "v3-gguf" => "parakeet-tdt-0.6b-v3-gguf",
         "v2-gguf" => "parakeet-tdt-0.6b-v2-gguf",
         "v2" => "parakeet-tdt-0.6b-v2-int8",
@@ -33,36 +32,9 @@ pub fn model_dir_name(variant: &str) -> &'static str {
     }
 }
 
-const FLUID_PRO_DIR: &str = "fluid-speech-pro-onnx-int8";
-
-/// One pinned file of a multi-file ONNX model.
-pub struct OnnxFile { pub name: &'static str, pub bytes: u64, pub sha256: &'static str }
-
-/// Fluid Speech Pro (FluidVoice Labs): Parakeet TDT 0.6B v3 fine-tuned with
-/// Moondream's Parakeet Ultra; #2 open model on the Open ASR Leaderboard
-/// (6.06 avg WER), 25 European languages, CC-BY-4.0. Its int8 ONNX export is a
-/// sherpa-onnx `nemo_transducer` with external weight files. Small files come
-/// first so download progress tracks the large encoder weights.
-pub const FLUID_PRO_REPOSITORY: &str = "FluidVoice-Labs/fluid-speech-pro-onnx";
-pub const FLUID_PRO_REVISION: &str = "fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581";
-pub const FLUID_PRO_FILES: &[OnnxFile] = &[
-    OnnxFile { name: "vocab.txt", bytes: 93_939, sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d" },
-    OnnxFile { name: "joiner.int8.onnx", bytes: 2_754, sha256: "c0e995b659ed5e15fc0c38408ee56cd9a03e6d3329f304c32b9d5017c8cdd381" },
-    OnnxFile { name: "joiner.int8.onnx.data", bytes: 6_564_352, sha256: "7473427ab99417fae8cf7025ba11507cb5dcc223194bae2f79064dde0936d0af" },
-    OnnxFile { name: "decoder.int8.onnx", bytes: 4_797, sha256: "0bd3e225124a8a90373e500f62516270fd85fdf42237aa569489b232d21cac08" },
-    OnnxFile { name: "decoder.int8.onnx.data", bytes: 47_251_456, sha256: "632c3cbf59d3e52d2f7f4dda3bf8e28c045f7a3bb3dbef0f44529ba63926efaa" },
-    OnnxFile { name: "encoder-model.int8.onnx", bytes: 955_592, sha256: "07ad77459bd3bb165c2c53e978ed1dfd64c6e129b18af2ec5ee38343be1d4451" },
-    OnnxFile { name: "encoder-model.int8.onnx.data", bytes: 745_971_712, sha256: "d2f8bfbb1fa399f207cde85aa3fabee0d67f6730cb31cbf31832c10de69f9c3c" },
-];
-pub fn fluid_file_url(file: &OnnxFile) -> String {
-    format!("https://huggingface.co/{FLUID_PRO_REPOSITORY}/resolve/{FLUID_PRO_REVISION}/{}", file.name)
-}
-fn is_fluid(model_dir: &Path) -> bool { model_dir.file_name().is_some_and(|n| n == FLUID_PRO_DIR) }
-
 /// (encoder, decoder, joiner, tokens) file names inside a sherpa model directory.
-fn onnx_layout(model_dir: &Path) -> [&'static str; 4] {
-    if is_fluid(model_dir) { ["encoder-model.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "vocab.txt"] }
-    else { ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"] }
+fn onnx_layout(_model_dir: &Path) -> [&'static str; 4] {
+    ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"]
 }
 
 /// Release archive for a variant, from the sherpa-onnx model zoo.
@@ -79,9 +51,6 @@ pub fn model_download_url(variant: &str) -> String {
 pub fn model_files_present(model_dir: &Path) -> bool {
     if is_gguf(model_dir) {
         return model_dir.join("model.gguf").metadata().is_ok_and(|m| m.is_file() && m.len() == gguf_artifact(model_dir).unwrap().bytes);
-    }
-    if is_fluid(model_dir) {
-        return FLUID_PRO_FILES.iter().all(|f| model_dir.join(f.name).metadata().is_ok_and(|m| m.is_file() && m.len() == f.bytes));
     }
     onnx_layout(model_dir)
         .iter()
@@ -500,41 +469,6 @@ pub async fn transcribe_with_vocabulary(model_dir: &PathBuf, audio_path: &PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fluid_pro_is_a_pinned_sherpa_layout() {
-        let dir = Path::new("x").join(model_dir_name("fluid-pro"));
-        assert_eq!(onnx_layout(&dir)[0], "encoder-model.int8.onnx");
-        assert_eq!(onnx_layout(&dir)[3], "vocab.txt");
-        assert!(!is_gguf(&dir));
-        assert_eq!(onnx_layout(&Path::new("x").join(model_dir_name("v3")))[3], "tokens.txt");
-        assert_eq!(FLUID_PRO_REVISION.len(), 40);
-        for file in FLUID_PRO_FILES {
-            assert_eq!(file.sha256.len(), 64, "{}", file.name);
-            assert!(fluid_file_url(file).contains(FLUID_PRO_REVISION));
-        }
-        // Largest file last so progress tracks the encoder weights.
-        assert_eq!(FLUID_PRO_FILES.last().unwrap().name, "encoder-model.int8.onnx.data");
-    }
-
-    /// ONYX_FLUID_DIR=<dir named fluid-speech-pro-onnx-int8> ONYX_TEST_WAV=<16k mono wav>
-    /// cargo test --lib live_fluid -- --ignored --nocapture
-    #[tokio::test]
-    #[ignore]
-    async fn live_fluid_pro_transcribes() {
-        let dir = PathBuf::from(std::env::var("ONYX_FLUID_DIR").unwrap());
-        let wav = PathBuf::from(std::env::var("ONYX_TEST_WAV").unwrap());
-        assert!(model_files_present(&dir));
-        let started = std::time::Instant::now();
-        prewarm(&dir).unwrap();
-        println!("load {}ms", started.elapsed().as_millis());
-        for round in 0..3 {
-            let started = std::time::Instant::now();
-            let text = transcribe_parakeet(&dir, &wav).await.unwrap();
-            println!("decode {round}: {}ms -> {text}", started.elapsed().as_millis());
-            assert!(!text.trim().is_empty());
-        }
-    }
 
     fn result(text: &str, tokens: &[&str], timestamps: &[f32]) -> sherpa_onnx::OfflineRecognizerResult {
         sherpa_onnx::OfflineRecognizerResult { text: text.into(), tokens: tokens.iter().map(|s| (*s).into()).collect(),

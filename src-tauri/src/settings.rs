@@ -83,16 +83,11 @@ pub struct Settings {
     #[serde(rename="learningObservationSeconds",default="default_observation")] pub learning_observation_seconds: u32,
     #[serde(rename="learningSuggestionSeconds",default="default_suggestion")] pub learning_suggestion_seconds: u32,
     #[serde(rename="learningMaxPhraseChars",default="default_phrase")] pub learning_max_phrase_chars: u32,
-    /// AI cleanup provider: "groq" (cloud API key) or "acp" (a locally
-    /// installed coding agent spoken to over the Agent Client Protocol).
+    /// AI cleanup provider: "local" (on-device S1-mini), "gemini" (Google AI
+    /// Studio, free key) or "groq" (free key).
     #[serde(rename="aiProvider",default="default_ai_provider")] pub ai_provider: String,
-    #[serde(rename="acpAgent",default="default_acp_agent")] pub acp_agent: String,
-    /// Agent-native model id; empty uses the agent's own default.
-    #[serde(rename="acpModel",default)] pub acp_model: String,
-    /// Agent-native thought level for the selected model; empty = agent default.
-    #[serde(rename="acpEffort",default="default_acp_effort")] pub acp_effort: String,
-    /// Starred models as "agent::model".
-    #[serde(rename="acpFavorites",default)] pub acp_favorites: Vec<String>,
+    #[serde(rename="geminiApiKey",default)] pub gemini_api_key: String,
+    #[serde(rename="geminiModel",default="default_gemini_model")] pub gemini_model: String,
     /// AI cleanup strength: "clean" (removes filler, false starts and
     /// self-corrections) or "light" (punctuation/spelling only).
     #[serde(rename="aiEditing",default="default_ai_editing")] pub ai_editing: String,
@@ -100,9 +95,7 @@ pub struct Settings {
     #[serde(rename="promptModelMode",default="default_prompt_model_mode")] pub prompt_model_mode: String,
     #[serde(rename="promptProvider",default="default_ai_provider")] pub prompt_provider: String,
     #[serde(rename="promptAiModel",default)] pub prompt_ai_model: String,
-    #[serde(rename="promptAcpAgent",default="default_acp_agent")] pub prompt_acp_agent: String,
-    #[serde(rename="promptAcpModel",default)] pub prompt_acp_model: String,
-    #[serde(rename="promptAcpEffort",default="default_acp_effort")] pub prompt_acp_effort: String,
+    #[serde(rename="promptGeminiModel",default="default_gemini_model")] pub prompt_gemini_model: String,
     /// Other apps' audio while dictating: "pause" (default), "mute", "lower" or "off".
     #[serde(rename="mediaWhileDictating",default="default_media_mode")] pub media_while_dictating: String,
     /// On-device cleanup model id (see local_llm::MODELS).
@@ -111,19 +104,16 @@ pub struct Settings {
     #[serde(rename="pasteLastEnabled",default="default_true")] pub paste_last_enabled: bool,
     /// Shorten long silences before recognition (from Hex).
     #[serde(rename="skipLongPauses",default="default_true")] pub skip_long_pauses: bool,
-    /// Write Mode provider: "groq" or "acp" (a local coding agent).
+    /// Write Mode provider: "groq" or "gemini".
     #[serde(rename="writeProvider",default="default_ai_provider")] pub write_provider: String,
-    #[serde(rename="writeAcpAgent",default="default_acp_agent")] pub write_acp_agent: String,
-    #[serde(rename="writeAcpModel",default)] pub write_acp_model: String,
-    #[serde(rename="writeAcpEffort",default="default_acp_effort")] pub write_acp_effort: String,
+    #[serde(rename="writeGeminiModel",default="default_gemini_model")] pub write_gemini_model: String,
 }
 fn default_local_model()->String {"s1-dev".into()}
 fn default_media_mode()->String {"pause".into()}
 fn default_prompt_model_mode()->String {"same".into()}
 fn default_ai_editing()->String {"clean".into()}
 fn default_ai_provider()->String {"groq".into()}
-fn default_acp_agent()->String {"claude".into()}
-fn default_acp_effort()->String {"low".into()}
+fn default_gemini_model()->String {crate::gemini::DEFAULT_MODEL.into()}
 fn default_observation()->u32 {60}
 fn default_suggestion()->u32 {10}
 fn default_phrase()->u32 {12}
@@ -215,25 +205,19 @@ impl Default for Settings {
             learning_suggestion_seconds: default_suggestion(),
             learning_max_phrase_chars: default_phrase(),
             ai_provider: default_ai_provider(),
-            acp_agent: default_acp_agent(),
-            acp_model: String::new(),
-            acp_effort: default_acp_effort(),
-            acp_favorites: Vec::new(),
+            gemini_api_key: String::new(),
+            gemini_model: default_gemini_model(),
             ai_editing: default_ai_editing(),
             prompt_model_mode: default_prompt_model_mode(),
             prompt_provider: default_ai_provider(),
             prompt_ai_model: String::new(),
-            prompt_acp_agent: default_acp_agent(),
-            prompt_acp_model: String::new(),
-            prompt_acp_effort: default_acp_effort(),
+            prompt_gemini_model: default_gemini_model(),
             media_while_dictating: default_media_mode(),
             local_model: default_local_model(),
             paste_last_enabled: true,
             skip_long_pauses: true,
             write_provider: default_ai_provider(),
-            write_acp_agent: default_acp_agent(),
-            write_acp_model: String::new(),
-            write_acp_effort: default_acp_effort(),
+            write_gemini_model: default_gemini_model(),
         }
     }
 }
@@ -251,12 +235,12 @@ impl Settings {
         if self.prompt_model_mode == "custom" {
             prompt.ai_provider = self.prompt_provider.clone();
             if !self.prompt_ai_model.trim().is_empty() { prompt.ai_model = self.prompt_ai_model.clone(); }
-            prompt.acp_agent = self.prompt_acp_agent.clone();
-            prompt.acp_model = self.prompt_acp_model.clone();
-            prompt.acp_effort = self.prompt_acp_effort.clone();
-        } else if self.ai_provider == "local" && !self.groq_api_key.trim().is_empty() {
-            // The on-device normalizer cannot rewrite into a prompt; use Groq.
-            prompt.ai_provider = "groq".into();
+            prompt.gemini_model = self.prompt_gemini_model.clone();
+        } else if self.ai_provider == "local" {
+            // The on-device normalizer cannot rewrite into a prompt: use
+            // whichever cloud provider has a key (Gemini first).
+            if !self.gemini_api_key.trim().is_empty() { prompt.ai_provider = "gemini".into(); }
+            else if !self.groq_api_key.trim().is_empty() { prompt.ai_provider = "groq".into(); }
         }
         prompt
     }
@@ -315,9 +299,12 @@ impl Settings {
     /// disabling autostart leaves background as the user set it.
     pub fn normalize_startup(&mut self) {
         if self.engine == "nemotron" { self.engine = "parakeet".into(); }
+        // Coding-agent (ACP) providers were removed: fall back to Groq.
+        if !matches!(self.ai_provider.as_str(), "local" | "gemini" | "groq") { self.ai_provider = "groq".into(); }
+        if !matches!(self.prompt_provider.as_str(), "gemini" | "groq") { self.prompt_provider = "groq".into(); }
+        if !matches!(self.write_provider.as_str(), "gemini" | "groq") { self.write_provider = "groq".into(); }
         self.parakeet_model = match self.parakeet_model.as_str() {
             "v3" | "v3-gguf" => "v3-gguf",
-            "fluid-pro" => "fluid-pro",
             _ => "unified-en",
         }.into();
         if crate::transcribe_local::current_model_artifact(&self.whisper_model).is_none() {
@@ -343,11 +330,11 @@ mod tests {
     fn prompt_mode_uses_its_own_model_only_when_custom() {
         let mut s = Settings::default();
         s.ai_provider = "groq".into(); s.ai_model = "qwen/qwen3.8-27b".into();
-        s.prompt_provider = "acp".into(); s.prompt_acp_agent = "claude".into(); s.prompt_acp_model = "opus".into();
+        s.prompt_provider = "gemini".into(); s.prompt_gemini_model = "gemini-3.8-flash".into();
         assert_eq!(s.for_prompt_mode().ai_provider, "groq");
         s.prompt_model_mode = "custom".into();
         let prompt = s.for_prompt_mode();
-        assert_eq!((prompt.ai_provider.as_str(), prompt.acp_agent.as_str(), prompt.acp_model.as_str()), ("acp", "claude", "opus"));
+        assert_eq!((prompt.ai_provider.as_str(), prompt.gemini_model.as_str()), ("gemini", "gemini-3.8-flash"));
         assert_eq!(prompt.ai_model, "qwen/qwen3.8-27b");
         assert_eq!(s.ai_provider, "groq");
         // On-device cleanup cannot do Prompt Mode: "same" falls back to Groq.

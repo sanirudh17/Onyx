@@ -1086,7 +1086,7 @@ fn negation_signature(text: &str) -> std::collections::BTreeMap<String, usize> {
 fn strip_correction_markers(text: &str) -> String {
     static MARKERS: OnceLock<regex::Regex> = OnceLock::new();
     MARKERS.get_or_init(|| regex::Regex::new(
-        r"(?i)\b(?:oh\s+)?no\b[,.]?\s+(?:wait|sorry|actually|i\s+mean|make\s+that|scratch\s+that|not\s+that)\b"
+        r"(?i)\b(?:(?:oh\s+)?no\b[,.]?\s+(?:wait|sorry|actually|i\s+mean|make\s+that|scratch\s+that|not\s+that)|wait[,.]?\s+no)\b"
     ).unwrap()).replace_all(text, " ").into_owned()
 }
 
@@ -1548,8 +1548,8 @@ pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text
     -> Result<PostprocessResult, String> {
     if settings.ai_provider == "local" {
         postprocess_local(settings, text, system_prompt, app_dir).await
-    } else if settings.ai_provider == "acp" {
-        postprocess_acp(&crate::acp::Target::from_settings(settings), text, system_prompt).await
+    } else if settings.ai_provider == "gemini" {
+        postprocess_gemini(settings, text, system_prompt).await
     } else {
         postprocess_with_fallback(&settings.groq_api_key, text, &settings.ai_model, system_prompt).await
     }
@@ -1558,7 +1558,8 @@ pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text
 /// Total deadline for one dictation's cleanup with the configured provider.
 pub fn budget_for_settings(settings: &crate::settings::Settings, text: &str) -> u64 {
     match settings.ai_provider.as_str() {
-        "acp" => crate::acp::budget_ms(text),
+        // Flash-Lite answers in ~1 s; room for one busy-model fallback.
+        "gemini" => 7_000,
         // Warm: well under 2 s even for long dictations. The slack covers a
         // server that is still finishing its start-up warm-up.
         "local" => 8_000,
@@ -1589,24 +1590,21 @@ async fn postprocess_local(settings: &crate::settings::Settings, text: &str, sys
     Ok(PostprocessResult { text, model: format!("local:{model}"), recovered, retried: false })
 }
 
-async fn postprocess_acp(target: &crate::acp::Target, text: &str, system_prompt: &str) -> Result<PostprocessResult, String> {
+async fn postprocess_gemini(settings: &crate::settings::Settings, text: &str, system_prompt: &str) -> Result<PostprocessResult, String> {
     if text.trim().is_empty() {
-        return Ok(PostprocessResult { text: text.to_string(), model: format!("acp:{}", target.agent), recovered: false, retried: false });
+        return Ok(PostprocessResult { text: text.to_string(), model: format!("gemini:{}", settings.gemini_model), recovered: false, retried: false });
     }
     let (system_content, user_content) = build_chat_messages(system_prompt, text);
-    let prompt = format!("{system_content}{}\n\n{user_content}", crate::acp::AGENT_CONTRACT);
-    let reply = if target.agent == "claude" {
-        crate::claude_fast::complete(&target.model, &target.effort, &prompt, Duration::from_secs(20)).await?
-    } else {
-        crate::acp::complete(target, &prompt).await?
-    };
-    let cleaned = sanitize_output(&crate::acp::extract_marked(&reply));
-    if cleaned.is_empty() { return Err("The agent returned empty output".into()); }
-    if has_reasoning_leak(&cleaned) { return Err("The agent leaked reasoning into its output".into()); }
-    if is_refusal(&cleaned) { return Err("The agent refused the dictation".into()); }
+    let max_tokens = completion_tokens_for_text("gemini", text, system_prompt).max(256);
+    let (reply, model) = crate::gemini::generate(&settings.gemini_api_key, &settings.gemini_model, &system_content, &user_content,
+        max_tokens, Duration::from_millis(6_500)).await?;
+    let cleaned = sanitize_output(&reply);
+    if cleaned.is_empty() { return Err("Gemini returned empty output".into()); }
+    if has_reasoning_leak(&cleaned) { return Err("Gemini leaked reasoning into its output".into()); }
+    if is_refusal(&cleaned) { return Err("Gemini refused the dictation".into()); }
+    let retried = model != settings.gemini_model;
     let (text, recovered) = accept_cleanup(text, &cleaned, system_prompt)?;
-    let model = if target.model.is_empty() { format!("acp:{}", target.agent) } else { format!("acp:{}/{}", target.agent, target.model) };
-    Ok(PostprocessResult { text, model, recovered, retried: false })
+    Ok(PostprocessResult { text, model: format!("gemini:{model}"), recovered, retried })
 }
 
 async fn within_ai_budget<T>(budget: u64, work: impl std::future::Future<Output = Result<T, String>>)
@@ -2253,6 +2251,12 @@ mod tests {
         assert!(validate_fidelity(input, "Now I'm dictating via the Antigravity CLI with Gemini in the low setting.", &prompt).is_ok());
     }
     #[test]
+    fn wait_no_is_a_correction_marker_not_a_negation() {
+        let prompt = clean_prompt();
+        assert!(validate_fidelity("send it by friday wait no thursday", "Send it by Thursday.", &prompt).is_ok());
+        assert!(validate_fidelity("the build does not work", "The build works.", &prompt).is_err());
+    }
+    #[test]
     fn clean_editing_restores_a_swapped_phrase_but_keeps_other_edits() {
         // Recorded S1 output swapped "cloud models" for "the local agent".
         let prompt = clean_prompt();
@@ -2290,26 +2294,6 @@ mod tests {
     }
 
     /// Live check against an installed agent:
-    /// ONYX_ACP_AGENT=opencode [ONYX_ACP_MODEL=..] [ONYX_ACP_EFFORT=low] cargo test --lib live_acp -- --ignored --nocapture
-    #[tokio::test]
-    #[ignore]
-    async fn live_acp_cleanup_roundtrip() {
-        let agent = std::env::var("ONYX_ACP_AGENT").unwrap_or_else(|_| "opencode".into());
-        let model = std::env::var("ONYX_ACP_MODEL").unwrap_or_default();
-        let effort = std::env::var("ONYX_ACP_EFFORT").unwrap_or_else(|_| "low".into());
-        let started = std::time::Instant::now();
-        let catalog = crate::acp::catalog(&agent, &model, &effort).await.unwrap();
-        println!("catalog {}ms: {} models, current={} efforts={:?} current_effort={}", started.elapsed().as_millis(),
-            catalog.models.len(), catalog.current_model, catalog.efforts.iter().map(|c| &c.id).collect::<Vec<_>>(), catalog.current_effort);
-        let target = crate::acp::Target { agent, model, effort };
-        for transcript in ["hello um this is a quick test of the the dictation app", "so i think we should ship the quick overlay button today and not wait for the review"] {
-            let started = std::time::Instant::now();
-            let result = postprocess_acp(&target, transcript, CLEANUP_PROMPT).await;
-            println!("cleanup {}ms -> {:?}", started.elapsed().as_millis(), result.as_ref().map(|r| (&r.text, &r.model, r.recovered)));
-            assert!(result.is_ok());
-        }
-    }
-
     #[tokio::test]
     async fn slow_primary_leaves_time_for_cleanup_retry() {
         let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));

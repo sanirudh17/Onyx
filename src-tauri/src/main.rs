@@ -540,16 +540,6 @@ async fn save_settings(
     *app.state::<typr_lib::settings::RuntimeSettings>().acceleration.lock().unwrap() = settings.whisper_acceleration.clone();
     *state.settings.lock().unwrap() = settings.clone();
     // Agent cleanup: stop agents no longer selected, warm the chosen one.
-    let agents_in_use = |s: &Settings| {
-        let mut used = Vec::new();
-        if s.ai_enabled && s.ai_provider == "acp" { used.push(s.acp_agent.clone()); }
-        if s.ai_enabled && s.prompt_model_mode == "custom" && s.prompt_provider == "acp" { used.push(s.prompt_acp_agent.clone()); }
-        if s.write_enabled && s.write_provider == "acp" { used.push(s.write_acp_agent.clone()); }
-        used.sort(); used.dedup(); used
-    };
-    if agents_in_use(&old_settings) != agents_in_use(&settings) {
-        typr_lib::acp::shutdown();
-    }
     typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
     if old_settings.paste_last_enabled != settings.paste_last_enabled {
         if settings.paste_last_enabled { register_paste_last(&app, &settings); }
@@ -559,7 +549,6 @@ async fn save_settings(
         typr_lib::local_llm::shutdown();
     }
     typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
-    typr_lib::acp::prewarm(&settings);
     state.recorder.learning.set_enabled(settings.learn_from_corrections);
 
     if mic_changed {
@@ -713,19 +702,6 @@ async fn download_local_llm(app: tauri::AppHandle, state: State<'_, AppState>, m
 #[tauri::command]
 fn delete_local_llm(state: State<AppState>, model: String) -> Result<(), String> {
     typr_lib::local_llm::delete_model(&state.app_dir, &model)
-}
-
-/// Local coding agents Onyx can use for AI cleanup, with install state.
-#[tauri::command]
-async fn acp_agents() -> Result<Vec<typr_lib::acp::AgentStatus>, String> {
-    tauri::async_runtime::spawn_blocking(typr_lib::acp::agents).await.map_err(|e| e.to_string())
-}
-
-/// Models offered by `agent` and the thought levels of `model` (the agent's
-/// current model when empty). Effort levels are model-specific.
-#[tauri::command]
-async fn acp_catalog(agent: String, model: String, effort: String) -> Result<typr_lib::acp::Catalog, String> {
-    typr_lib::acp::catalog(&agent, &model, &effort).await
 }
 
 #[tauri::command]
@@ -1041,7 +1017,7 @@ fn check_model_downloaded(state: State<AppState>, model_size: String) -> bool {
 
 #[tauri::command]
 fn check_parakeet_downloaded(state: State<AppState>, variant: String) -> bool {
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") { return false; }
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return false; }
     let dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     typr_lib::transcribe_parakeet::model_files_present(&dir)
 }
@@ -1059,8 +1035,8 @@ async fn download_parakeet_model(
 ) -> Result<(), String> {
     use std::io::Read;
 
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") {
-        return Err("That Parakeet model was retired. Choose Unified English, TDT v3 or Fluid Speech Pro.".into());
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") {
+        return Err("That Parakeet model was retired. Choose Unified English or TDT v3.".into());
     }
 
     let url = typr_lib::transcribe_parakeet::model_download_url(&variant);
@@ -1070,19 +1046,6 @@ async fn download_parakeet_model(
     if let Some(artifact) = typr_lib::gguf_asr::parakeet_artifact(&variant) {
         typr_lib::transcribe_parakeet::release_model();
         downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
-        prewarm_local(&app);
-        return Ok(());
-    }
-    if variant == "fluid-pro" {
-        typr_lib::transcribe_parakeet::release_model();
-        for file in typr_lib::transcribe_parakeet::FLUID_PRO_FILES {
-            let dest = target.join(file.name);
-            if dest.metadata().is_ok_and(|m| m.len() == file.bytes) { continue; }
-            downloader::download_verified_model(app.clone(), &typr_lib::transcribe_parakeet::fluid_file_url(file), &dest, file.bytes, file.sha256).await?;
-        }
-        if !typr_lib::transcribe_parakeet::model_files_present(&target) {
-            return Err("Download finished but the model files are incomplete.".to_string());
-        }
         prewarm_local(&app);
         return Ok(());
     }
@@ -1162,7 +1125,7 @@ async fn delete_whisper_model(
 async fn delete_parakeet_model(
     state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") { return Err("Unknown current Parakeet model.".into()); }
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return Err("Unknown current Parakeet model.".into()); }
     if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
     let target = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     tokio::task::spawn_blocking(move || {
@@ -1338,7 +1301,6 @@ async fn do_toggle_recording(
             state
                 .recorder
                 .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
-            typr_lib::acp::prewarm(&settings);
             typr_lib::media_control::suppress(&settings.media_while_dictating);
             typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
             typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
@@ -1394,7 +1356,6 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
         typr_lib::debug_log::log(&app_dir, "[Onyx] Exiting app cleanly, stopping whisper server");
         typr_lib::whisper_server::stop_server().await;
         typr_lib::gpu_guard::clear_clean_exit();
-        typr_lib::acp::shutdown();
         typr_lib::local_llm::shutdown();
         std::process::exit(0);
     }
@@ -1472,8 +1433,6 @@ fn main() {
             hotkey_tx: hotkey_tx.clone(),
         })
         .invoke_handler(tauri::generate_handler![
-            acp_agents,
-            acp_catalog,
             local_llm_status,
             download_local_llm,
             delete_local_llm,
@@ -1542,7 +1501,6 @@ fn main() {
             toggle_app_maximize,
         ])
         .setup(move |app| {
-            typr_lib::acp::prewarm(&app.state::<AppState>().settings.lock().unwrap().clone());
             typr_lib::local_llm::prewarm(app.state::<AppState>().app_dir.clone(), &app.state::<AppState>().settings.lock().unwrap().clone());
             // Recreate the startup entry under the new product name after upgrade.
             if app.state::<AppState>().settings.lock().unwrap().autostart {
@@ -1706,7 +1664,6 @@ fn main() {
                             typr_lib::whisper_server::stop_server().await;
                         });
                         typr_lib::gpu_guard::clear_clean_exit();
-                        typr_lib::acp::shutdown();
                         typr_lib::local_llm::shutdown();
                         std::process::exit(0);
                     }
@@ -1893,7 +1850,7 @@ fn main() {
                                             Some(&parakeet_dir),
                                             state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); typr_lib::media_control::suppress(&settings.media_while_dictating); typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings); typr_lib::pause_skip::set_enabled(settings.skip_long_pauses); }
+                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::media_control::suppress(&settings.media_while_dictating); typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings); typr_lib::pause_skip::set_enabled(settings.skip_long_pauses); }
                                             Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }

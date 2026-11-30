@@ -1,7 +1,6 @@
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
-import { initAcpPicker } from "./acp-picker";
 import { syncMaterial, waitForMaterial } from "./material";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -46,25 +45,19 @@ interface Settings {
   learningSuggestionSeconds: number;
   learningMaxPhraseChars: number;
   aiProvider: string;
-  acpAgent: string;
-  acpModel: string;
-  acpEffort: string;
-  acpFavorites: string[];
+  geminiApiKey: string;
+  geminiModel: string;
   aiEditing: string;
   promptModelMode: string;
   promptProvider: string;
   promptAiModel: string;
-  promptAcpAgent: string;
-  promptAcpModel: string;
-  promptAcpEffort: string;
+  promptGeminiModel: string;
   mediaWhileDictating: string;
   localModel: string;
   pasteLastEnabled: boolean;
   skipLongPauses: boolean;
   writeProvider: string;
-  writeAcpAgent: string;
-  writeAcpModel: string;
-  writeAcpEffort: string;
+  writeGeminiModel: string;
 }
 
 interface AppRule {
@@ -572,9 +565,8 @@ async function loadSettings() {
   // AI post-processing
   currentSettings.writeModel ||= currentSettings.aiModel || AI_MODEL_DEFAULT;
   setAiEnabled(currentSettings.aiEnabled);
-  currentSettings.acpFavorites ||= [];
   setAiProvider(currentSettings.aiProvider || "groq");
-  acpPicker.refresh();
+  syncGeminiControls();
   setAiEditing(currentSettings.aiEditing || "clean");
   setMediaMode(currentSettings.mediaWhileDictating || "pause");
   setPasteLast(currentSettings.pasteLastEnabled !== false);
@@ -725,7 +717,7 @@ listen<DownloadProgress>("cuda-download-progress", ({ payload }) => {
 });
 
 function setParakeetModel(variant: string) {
-  const v = ["unified-en", "v3-gguf", "fluid-pro"].includes(variant) ? variant : "unified-en";
+  const v = ["unified-en", "v3-gguf"].includes(variant) ? variant : "unified-en";
   currentSettings.parakeetModel = v;
   parakeetModelSelect.value = v;
   syncCustomSelectDisplay(parakeetModelSelect);
@@ -829,7 +821,7 @@ function updateAiKeyWarning() {
   // would abort loadSettings and leave the whole window half-populated.
   const missing = currentSettings.aiEnabled && currentSettings.aiProvider === "groq" && !(currentSettings.groqApiKey || "").trim();
   aiKeyMissingNote.classList.toggle("hidden", !missing);
-  document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || currentSettings.writeProvider === "acp" || !!(currentSettings.groqApiKey || "").trim());
+  document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || currentSettings.writeProvider === "gemini" || !!(currentSettings.groqApiKey || "").trim());
 }
 
 // Appearance — the default is System (platform convention: Apple HIG, Material,
@@ -1306,14 +1298,33 @@ aiOff.addEventListener("click", () => {
   saveSettings();
 });
 
-// AI provider: Groq (API key) or a local coding agent over ACP.
-const acpPicker = initAcpPicker(() => currentSettings, () => saveSettings());
+// AI provider: on-device S1-mini, Gemini or Groq.
+// Gemini (Google AI Studio): one key, a model per use.
+const geminiKeyInput = document.getElementById("ai-gemini-key") as HTMLInputElement;
+const geminiSelects: [HTMLSelectElement, "geminiModel" | "promptGeminiModel" | "writeGeminiModel"][] = [
+  [document.getElementById("gemini-model-select") as HTMLSelectElement, "geminiModel"],
+  [document.getElementById("prompt-gemini-select") as HTMLSelectElement, "promptGeminiModel"],
+  [document.getElementById("write-gemini-select") as HTMLSelectElement, "writeGeminiModel"],
+];
+function syncGeminiControls() {
+  if (geminiKeyInput.value !== (currentSettings.geminiApiKey || "")) geminiKeyInput.value = currentSettings.geminiApiKey || "";
+  for (const [select, field] of geminiSelects) {
+    select.value = currentSettings[field] || "gemini-3.5-flash-lite";
+    syncCustomSelectDisplay(select);
+  }
+}
+geminiKeyInput.addEventListener("change", () => { currentSettings.geminiApiKey = geminiKeyInput.value.trim(); updateAiKeyWarning(); saveSettings(); });
+for (const [select, field] of geminiSelects) {
+  select.addEventListener("change", () => { currentSettings[field] = select.value; saveSettings(); });
+}
+
 function setAiProvider(provider: string) {
-  const choice = provider === "acp" || provider === "local" ? provider : "groq";
+  const choice = provider === "gemini" || provider === "local" ? provider : "groq";
   currentSettings.aiProvider = choice;
-  for (const id of ["local", "groq", "acp"]) document.getElementById(`ai-provider-${id}`)!.classList.toggle("active", choice === id);
-  document.getElementById("ai-acp-row")!.classList.toggle("hidden", choice !== "acp");
+  for (const id of ["local", "gemini", "groq"]) document.getElementById(`ai-provider-${id}`)!.classList.toggle("active", choice === id);
   document.getElementById("ai-local-row")!.classList.toggle("hidden", choice !== "local");
+  document.getElementById("ai-gemini-key-row")!.classList.toggle("hidden", choice !== "gemini");
+  document.getElementById("ai-gemini-model-row")!.classList.toggle("hidden", choice !== "gemini");
   document.getElementById("ai-groq-row")!.classList.toggle("hidden", choice !== "groq");
   document.getElementById("ai-model-settings")!.classList.toggle("hidden", choice !== "groq");
   updateAiKeyWarning();
@@ -1376,23 +1387,18 @@ window.setInterval(() => {
   if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
 }, 3000);
 // Write Mode provider: Groq or a local agent with its own model and effort.
-const writePicker = initAcpPicker(() => currentSettings, () => saveSettings(), {
-  prefix: "write-acp",
-  keys: { aiProvider: "writeProvider", acpAgent: "writeAcpAgent", acpModel: "writeAcpModel", acpEffort: "writeAcpEffort" },
-});
 function setWriteProvider(provider: string) {
-  const acp = provider === "acp";
-  currentSettings.writeProvider = acp ? "acp" : "groq";
-  document.getElementById("write-provider-groq")!.classList.toggle("active", !acp);
-  document.getElementById("write-provider-acp")!.classList.toggle("active", acp);
-  document.getElementById("write-acp-row")!.classList.toggle("hidden", !acp);
-  document.getElementById("write-groq-key-row")!.classList.toggle("hidden", acp);
-  document.getElementById("write-groq-model-row")!.classList.toggle("hidden", acp);
+  const gemini = provider === "gemini";
+  currentSettings.writeProvider = gemini ? "gemini" : "groq";
+  document.getElementById("write-provider-groq")!.classList.toggle("active", !gemini);
+  document.getElementById("write-provider-gemini")!.classList.toggle("active", gemini);
+  document.getElementById("write-gemini-row")!.classList.toggle("hidden", !gemini);
+  document.getElementById("write-groq-key-row")!.classList.toggle("hidden", gemini);
+  document.getElementById("write-groq-model-row")!.classList.toggle("hidden", gemini);
   updateAiKeyWarning();
-  if (acp) writePicker.refresh();
 }
 document.getElementById("write-provider-groq")!.addEventListener("click", () => { setWriteProvider("groq"); saveSettings(); });
-document.getElementById("write-provider-acp")!.addEventListener("click", () => { setWriteProvider("acp"); saveSettings(); });
+document.getElementById("write-provider-gemini")!.addEventListener("click", () => { setWriteProvider("gemini"); saveSettings(); });
 
 // Skip long pauses before recognition.
 function setSkipPauses(enabled: boolean) {
@@ -1434,27 +1440,22 @@ function setAiEditing(editing: string) {
 }
 document.getElementById("ai-editing-clean")!.addEventListener("click", () => { setAiEditing("clean"); saveSettings(); });
 document.getElementById("ai-editing-light")!.addEventListener("click", () => { setAiEditing("light"); saveSettings(); });
-const promptPicker = initAcpPicker(() => currentSettings, () => saveSettings(), {
-  prefix: "prompt-acp",
-  keys: { aiProvider: "promptProvider", acpAgent: "promptAcpAgent", acpModel: "promptAcpModel", acpEffort: "promptAcpEffort" },
-});
 function renderPromptModel() {
   const custom = currentSettings.promptModelMode === "custom";
-  const acp = currentSettings.promptProvider === "acp";
+  const gemini = currentSettings.promptProvider === "gemini";
   document.getElementById("prompt-model-same")!.classList.toggle("active", !custom);
   document.getElementById("prompt-model-custom")!.classList.toggle("active", custom);
-  document.getElementById("prompt-provider-groq")!.classList.toggle("active", !acp);
-  document.getElementById("prompt-provider-acp")!.classList.toggle("active", acp);
+  document.getElementById("prompt-provider-groq")!.classList.toggle("active", !gemini);
+  document.getElementById("prompt-provider-gemini")!.classList.toggle("active", gemini);
   document.getElementById("prompt-provider-row")!.classList.toggle("hidden", !custom);
-  document.getElementById("prompt-groq-row")!.classList.toggle("hidden", !custom || acp);
-  document.getElementById("prompt-acp-row")!.classList.toggle("hidden", !custom || !acp);
-  if (custom && acp) promptPicker.refresh();
+  document.getElementById("prompt-groq-row")!.classList.toggle("hidden", !custom || gemini);
+  document.getElementById("prompt-gemini-row")!.classList.toggle("hidden", !custom || !gemini);
 }
 const setPromptField = (apply: () => void) => () => { apply(); renderPromptModel(); saveSettings(); };
 document.getElementById("prompt-model-same")!.addEventListener("click", setPromptField(() => { currentSettings.promptModelMode = "same"; }));
 document.getElementById("prompt-model-custom")!.addEventListener("click", setPromptField(() => { currentSettings.promptModelMode = "custom"; }));
 document.getElementById("prompt-provider-groq")!.addEventListener("click", setPromptField(() => { currentSettings.promptProvider = "groq"; }));
-document.getElementById("prompt-provider-acp")!.addEventListener("click", setPromptField(() => { currentSettings.promptProvider = "acp"; }));
+document.getElementById("prompt-provider-gemini")!.addEventListener("click", setPromptField(() => { currentSettings.promptProvider = "gemini"; }));
 const promptModelSelect = document.getElementById("prompt-model-select") as HTMLSelectElement;
 promptModelSelect.addEventListener("change", () => { currentSettings.promptAiModel = promptModelSelect.value; saveSettings(); });
 
@@ -1466,10 +1467,9 @@ document.getElementById("ai-provider-groq")!.addEventListener("click", () => {
   setAiProvider("groq");
   saveSettings();
 });
-document.getElementById("ai-provider-acp")!.addEventListener("click", () => {
-  setAiProvider("acp");
+document.getElementById("ai-provider-gemini")!.addEventListener("click", () => {
+  setAiProvider("gemini");
   saveSettings();
-  acpPicker.refresh();
 });
 
 aiOn.addEventListener("click", () => {
