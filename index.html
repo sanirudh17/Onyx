@@ -431,7 +431,7 @@
           </div>
           <div class="info-card">
             <div class="info-card-title">AI Post-Processing</div>
-            <div class="info-card-body">Sends your transcript to <b>Groq</b> or a <b>coding agent installed on this PC</b> for a cleanup pass that fixes spelling, casing, punctuation, filler words, and context-based mis-hearings (e.g. <code>write</code> a letter vs <code>right</code> turn). Needs internet. If it's offline or slow, Onyx falls back to standard cleanup instantly, so dictation never stalls.</div>
+            <div class="info-card-body">Runs your transcript through an <b>on-device model</b>, <b>Groq</b>, or a <b>coding agent installed on this PC</b> for a cleanup pass that fixes spelling, casing, punctuation, filler words, and context-based mis-hearings (e.g. <code>write</code> a letter vs <code>right</code> turn). On-device cleanup works offline. If any provider is unavailable or slow, Onyx falls back to standard cleanup, so dictation never stalls.</div>
           </div>
           <div class="settings-group">
             <div class="settings-list">
@@ -457,7 +457,7 @@
               <div class="setting-row">
                 <div class="setting-label">
                   <span class="label-text">Provider</span>
-                  <span class="label-hint">Groq is fastest. A local agent reuses the Claude Code, Codex, OpenCode, Antigravity, Pi or Grok Build sign-in already on this PC.</span>
+                  <span class="label-hint">On-device is fastest and private. Groq runs in the cloud with your API key. A local agent reuses the Claude Code, Codex, OpenCode, Antigravity, Pi or Grok Build sign-in already on this PC.</span>
                 </div>
                 <div class="setting-control">
                   <div class="toggle-group">
@@ -470,13 +470,13 @@
               <div class="setting-row hidden" id="ai-local-row">
                 <div class="setting-label">
                   <label for="local-model-select" class="label-text">On-device model</label>
-                  <span class="label-hint">Runs on this PC with llama.cpp: about 0.1&ndash;0.5 s per dictation, nothing leaves your computer. Removes filler, false starts and self-corrections. Prompt Mode needs Groq or a local agent.</span>
+                  <span class="label-hint">S1-mini by Superwhisper, running on this PC with llama.cpp: about 0.1&ndash;0.5 s per dictation and nothing leaves your computer. It removes filler, false starts and self-corrections. Prompt Mode uses Groq or a local agent.</span>
                 </div>
                 <div class="setting-control ai-model-control">
                   <div class="model-row">
                     <select id="local-model-select">
-                      <option value="s1-dev">S1-mini by Superwhisper &middot; Developer dictation &middot; Recommended (~380 MB)</option>
-                      <option value="s1-mini">S1-mini by Superwhisper &middot; General (~460 MB)</option>
+                      <option value="s1-dev">S1-mini &middot; Developer dictation &middot; 380 MB</option>
+                      <option value="s1-mini">S1-mini &middot; General &middot; 460 MB</option>
                     </select>
                     <button id="local-model-download" class="btn-primary" type="button">Download</button>
                     <button id="local-model-delete" class="btn-danger hidden" type="button">Delete from disk</button>

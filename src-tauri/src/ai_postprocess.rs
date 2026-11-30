@@ -259,7 +259,81 @@ pub fn with_editing_strength(system_prompt: String, editing: &str) -> String {
     }
 }
 
-fn is_clean_editing(system_prompt: &str) -> bool { system_prompt.ends_with(EDITING_CLEAN_CLAUSE) }
+fn is_clean_editing(system_prompt: &str) -> bool { system_prompt.contains(EDITING_CLEAN_CLAUSE) }
+
+/// Validation-only marker for the on-device normalizer: it has no vocabulary
+/// context, so it may not invent or respell names (cloud -> Claude,
+/// Nemotron -> Nematron). The user's Dictionary still applies deterministically.
+const STRICT_NAMES_MARKER: &str = "\n<!-- onyx:strict-names -->";
+
+/// Capitalized words that are not sentence-initial and not "I"-forms.
+fn proper_names(text: &str) -> Vec<String> {
+    static WORD: OnceLock<regex::Regex> = OnceLock::new();
+    let re = WORD.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}'\-]*").unwrap());
+    let mut names = Vec::new();
+    for m in re.find_iter(text) {
+        let word = m.as_str();
+        let before = text[..m.start()].trim_end();
+        let sentence_start = before.is_empty() || before.ends_with(['.', '!', '?', ':', '\n', '"']) || before.ends_with("- ");
+        let first = word.chars().next().unwrap_or(' ');
+        if first.is_uppercase() && !sentence_start && word.chars().filter(|c| c.is_alphabetic()).count() >= 3
+            && !word.contains('\'') {
+            names.push(word.to_string());
+        }
+    }
+    names
+}
+
+/// Undo one-word name swaps by the on-device model before validation: where a
+/// single transcript word was replaced by a new or respelled name
+/// (cloud -> Claude, Nemotron -> Nematron), put the spoken word back and keep
+/// every other edit.
+pub(crate) fn repair_names(input: &str, output: &str) -> String {
+    static WORD: OnceLock<regex::Regex> = OnceLock::new();
+    let re = WORD.get_or_init(|| regex::Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}'\-]*").unwrap());
+    let key = |w: &str| w.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let a: Vec<&str> = re.find_iter(input).map(|m| m.as_str()).collect();
+    let b: Vec<regex::Match> = re.find_iter(output).collect();
+    if a.is_empty() || b.is_empty() || a.len() * b.len() > 1_000_000 { return output.to_string(); }
+    let input_names: std::collections::HashSet<String> = proper_names(input).iter().map(|n| key(n)).collect();
+    let output_names: std::collections::HashSet<String> = proper_names(output).iter().map(|n| key(n)).collect();
+    let input_key = key(input);
+    let w = b.len() + 1;
+    let mut lcs = vec![0u32; (a.len() + 1) * w];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * w + j] = if key(a[i]) == key(b[j].as_str()) { 1 + lcs[(i + 1) * w + j + 1] }
+                else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
+        }
+    }
+    let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && key(a[i]) == key(b[j].as_str()) { i += 1; j += 1; continue; }
+        let (i0, j0) = (i, j);
+        while i < a.len() || j < b.len() {
+            if i < a.len() && j < b.len() && key(a[i]) == key(b[j].as_str()) { break; }
+            if j == b.len() || (i < a.len() && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) { i += 1; } else { j += 1; }
+        }
+        if i - i0 == 1 && j - j0 == 1 {
+            let (spoken, written) = (a[i0], &b[j0]);
+            let written_key = key(written.as_str());
+            let invented = output_names.contains(&written_key) && !input_key.contains(&written_key);
+            let respelled = input_names.contains(&key(spoken));
+            if invented || respelled { replacements.push((written.range(), spoken.to_string())); }
+        }
+    }
+    let mut repaired = output.to_string();
+    for (range, word) in replacements.into_iter().rev() { repaired.replace_range(range, &word); }
+    repaired
+}
+
+fn names_preserved(input: &str, output: &str) -> bool {
+    let squash = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (input_sq, output_sq) = (squash(input), squash(output));
+    proper_names(input).iter().all(|name| output_sq.contains(&squash(name)))
+        && proper_names(output).iter().all(|name| input_sq.contains(&squash(name)))
+}
 
 /// Bounded-edit check for Clean editing: deletions of disfluencies and
 /// superseded phrases are allowed, invented content and large omissions are
@@ -1042,6 +1116,7 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
     let clean = is_clean_editing(system_prompt);
     let reference = if clean { strip_correction_markers(&vocabulary_reference) } else { vocabulary_reference.clone() };
     let wording_ok = if clean { bounded_edit(&reference, cleaned) } else { preserves_wording(&vocabulary_reference, cleaned) };
+    let wording_ok = wording_ok && (!system_prompt.contains(STRICT_NAMES_MARKER) || names_preserved(&reference, cleaned));
     if !is_prompt_rewrite(system_prompt)
         && (crate::recorder::check_ai_divergence(&reference, cleaned).2 || !wording_ok) {
         return Err("AI post-process changed or dropped transcript content; using deterministic fallback".to_string());
@@ -1507,9 +1582,9 @@ async fn postprocess_local(settings: &crate::settings::Settings, text: &str, sys
     let context = if system_prompt.starts_with(CONTEXT_EMAIL) { "email" } else { "general" };
     let control = crate::local_llm::control_line(styling, structure, context);
     let cleaned = crate::local_llm::complete(app_dir, &model, &control, text).await?;
-    let cleaned = sanitize_output(&cleaned);
+    let cleaned = repair_names(text, &sanitize_output(&cleaned));
     if cleaned.is_empty() { return Err("The local model returned no text".into()); }
-    let validation_prompt = with_editing_strength(system_prompt.to_string(), "clean");
+    let validation_prompt = format!("{}{STRICT_NAMES_MARKER}", with_editing_strength(system_prompt.to_string(), "clean"));
     let (text, recovered) = accept_cleanup(text, &cleaned, &validation_prompt)?;
     Ok(PostprocessResult { text, model: format!("local:{model}"), recovered, retried: false })
 }
@@ -2146,6 +2221,24 @@ mod tests {
         ] {
             assert_eq!(accept_cleanup(input, output, &prompt).unwrap().0, output, "{input}");
         }
+    }
+    #[test]
+    fn on_device_output_may_not_invent_or_respell_names() {
+        // Recorded S1 output: "cloud" -> "Claude" and "Nemotron" -> "Nematron".
+        let prompt = format!("{}{STRICT_NAMES_MARKER}", clean_prompt());
+        let input = "The problem is that I dictate something perfect, and the cloud and parakeet models are able to capture perfectly, but the Nemotron model completely misunderstands everything.";
+        let bad = "The problem is that I dictate something perfect, and the Claude and Parakeet models capture perfectly, but the Nematron model completely misunderstands everything.";
+        assert!(validate_fidelity(input, bad, &prompt).is_err());
+        let good = "The problem is that I dictate something perfect, and the cloud and Parakeet models capture perfectly, but the Nemotron model completely misunderstands everything.";
+        assert!(validate_fidelity(input, good, &prompt).is_ok());
+        // Respacing a spoken name is still allowed.
+        assert!(names_preserved("switch to open code now", "Switch to OpenCode now."));
+        // Repair puts the spoken words back and keeps the other edits.
+        let repaired = repair_names(input, bad);
+        assert_eq!(repaired, "The problem is that I dictate something perfect, and the cloud and Parakeet models capture perfectly, but the Nemotron model completely misunderstands everything.");
+        assert!(validate_fidelity(input, &repaired, &prompt).is_ok());
+        // Legitimate respacing of a spoken name is untouched.
+        assert_eq!(repair_names("switch to open code now", "Switch to OpenCode now."), "Switch to OpenCode now.");
     }
     #[test]
     fn clean_editing_never_drops_a_hyphenated_name() {
