@@ -1362,6 +1362,38 @@ pub async fn postprocess_with_fallback(
     within_ai_budget(budget, postprocess_attempts(api_key, text, model, system_prompt, budget)).await
 }
 
+/// Run cleanup with the provider chosen in settings: Groq, or a local coding
+/// agent over ACP. Both go through the same acceptance guards.
+pub async fn postprocess_for_settings(settings: &crate::settings::Settings, text: &str, system_prompt: &str)
+    -> Result<PostprocessResult, String> {
+    if settings.ai_provider == "acp" {
+        postprocess_acp(&crate::acp::Target::from_settings(settings), text, system_prompt).await
+    } else {
+        postprocess_with_fallback(&settings.groq_api_key, text, &settings.ai_model, system_prompt).await
+    }
+}
+
+/// Total deadline for one dictation's cleanup with the configured provider.
+pub fn budget_for_settings(settings: &crate::settings::Settings, text: &str) -> u64 {
+    if settings.ai_provider == "acp" { crate::acp::budget_ms(text) } else { budget_ms_for_text(&settings.ai_profile, text) }
+}
+
+async fn postprocess_acp(target: &crate::acp::Target, text: &str, system_prompt: &str) -> Result<PostprocessResult, String> {
+    if text.trim().is_empty() {
+        return Ok(PostprocessResult { text: text.to_string(), model: format!("acp:{}", target.agent), recovered: false, retried: false });
+    }
+    let (system_content, user_content) = build_chat_messages(system_prompt, text);
+    let prompt = format!("{system_content}{}\n\n{user_content}", crate::acp::AGENT_CONTRACT);
+    let reply = crate::acp::complete(target, &prompt).await?;
+    let cleaned = sanitize_output(&crate::acp::extract_marked(&reply));
+    if cleaned.is_empty() { return Err("The agent returned empty output".into()); }
+    if has_reasoning_leak(&cleaned) { return Err("The agent leaked reasoning into its output".into()); }
+    if is_refusal(&cleaned) { return Err("The agent refused the dictation".into()); }
+    let (text, recovered) = accept_cleanup(text, &cleaned, system_prompt)?;
+    let model = if target.model.is_empty() { format!("acp:{}", target.agent) } else { format!("acp:{}/{}", target.agent, target.model) };
+    Ok(PostprocessResult { text, model, recovered, retried: false })
+}
+
 async fn within_ai_budget<T>(budget: u64, work: impl std::future::Future<Output = Result<T, String>>)
     -> Result<T, String> {
     tokio::time::timeout(Duration::from_millis(budget), work).await
@@ -1939,6 +1971,27 @@ mod tests {
         }).await;
         assert!(result.unwrap_err().starts_with("AI post-process exceeded 20ms budget"));
         assert!(!completed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    /// Live check against an installed agent:
+    /// ONYX_ACP_AGENT=opencode [ONYX_ACP_MODEL=..] [ONYX_ACP_EFFORT=low] cargo test --lib live_acp -- --ignored --nocapture
+    #[tokio::test]
+    #[ignore]
+    async fn live_acp_cleanup_roundtrip() {
+        let agent = std::env::var("ONYX_ACP_AGENT").unwrap_or_else(|_| "opencode".into());
+        let model = std::env::var("ONYX_ACP_MODEL").unwrap_or_default();
+        let effort = std::env::var("ONYX_ACP_EFFORT").unwrap_or_else(|_| "low".into());
+        let started = std::time::Instant::now();
+        let catalog = crate::acp::catalog(&agent, &model, &effort).await.unwrap();
+        println!("catalog {}ms: {} models, current={} efforts={:?} current_effort={}", started.elapsed().as_millis(),
+            catalog.models.len(), catalog.current_model, catalog.efforts.iter().map(|c| &c.id).collect::<Vec<_>>(), catalog.current_effort);
+        let target = crate::acp::Target { agent, model, effort };
+        for transcript in ["hello um this is a quick test of the the dictation app", "so i think we should ship the quick overlay button today and not wait for the review"] {
+            let started = std::time::Instant::now();
+            let result = postprocess_acp(&target, transcript, CLEANUP_PROMPT).await;
+            println!("cleanup {}ms -> {:?}", started.elapsed().as_millis(), result.as_ref().map(|r| (&r.text, &r.model, r.recovered)));
+            assert!(result.is_ok());
+        }
     }
 
     #[tokio::test]

@@ -83,7 +83,20 @@ pub struct Settings {
     #[serde(rename="learningObservationSeconds",default="default_observation")] pub learning_observation_seconds: u32,
     #[serde(rename="learningSuggestionSeconds",default="default_suggestion")] pub learning_suggestion_seconds: u32,
     #[serde(rename="learningMaxPhraseChars",default="default_phrase")] pub learning_max_phrase_chars: u32,
+    /// AI cleanup provider: "groq" (cloud API key) or "acp" (a locally
+    /// installed coding agent spoken to over the Agent Client Protocol).
+    #[serde(rename="aiProvider",default="default_ai_provider")] pub ai_provider: String,
+    #[serde(rename="acpAgent",default="default_acp_agent")] pub acp_agent: String,
+    /// Agent-native model id; empty uses the agent's own default.
+    #[serde(rename="acpModel",default)] pub acp_model: String,
+    /// Agent-native thought level for the selected model; empty = agent default.
+    #[serde(rename="acpEffort",default="default_acp_effort")] pub acp_effort: String,
+    /// Starred models as "agent::model".
+    #[serde(rename="acpFavorites",default)] pub acp_favorites: Vec<String>,
 }
+fn default_ai_provider()->String {"groq".into()}
+fn default_acp_agent()->String {"claude".into()}
+fn default_acp_effort()->String {"low".into()}
 fn default_observation()->u32 {60}
 fn default_suggestion()->u32 {10}
 fn default_phrase()->u32 {12}
@@ -174,6 +187,11 @@ impl Default for Settings {
             learning_observation_seconds: default_observation(),
             learning_suggestion_seconds: default_suggestion(),
             learning_max_phrase_chars: default_phrase(),
+            ai_provider: default_ai_provider(),
+            acp_agent: default_acp_agent(),
+            acp_model: String::new(),
+            acp_effort: default_acp_effort(),
+            acp_favorites: Vec::new(),
         }
     }
 }
@@ -240,6 +258,7 @@ impl Settings {
         if self.engine == "nemotron" { self.engine = "parakeet".into(); }
         self.parakeet_model = match self.parakeet_model.as_str() {
             "v3" | "v3-gguf" => "v3-gguf",
+            "fluid-pro" => "fluid-pro",
             _ => "unified-en",
         }.into();
         if crate::transcribe_local::current_model_artifact(&self.whisper_model).is_none() {

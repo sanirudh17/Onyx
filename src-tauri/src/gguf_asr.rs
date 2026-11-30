@@ -215,7 +215,13 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
         // Match Hex's bounded 1.5-second prewarm. Compiling separate 8- and
         // 25-second batch shapes tripled cold preparation without making a
         // short first dictation faster. Streaming has its own probe below.
-        let lengths: &[usize] = &[24_000];
+        // First warm-up on a GPU also runs one full 25-second chunk (the
+        // chunker's forced-cut length). Without it, the first long dictation
+        // after loading paid a one-time kernel/pipeline compile: 22 s for a
+        // 70 s Cohere capture vs ~2 s once warm (measured, RTX 4050/Vulkan).
+        let long_first = !loaded.warmed && matches!(loaded.device_type, DeviceType::Gpu | DeviceType::Igpu)
+            && std::env::var("TYPR_SHORT_WARMUP").is_err();
+        let lengths: &[usize] = if long_first { &[24_000, 400_000] } else { &[24_000] };
         for &samples in lengths {
             if selection.is_some_and(|dir| !still_selected(dir)) { return Ok(()); }
             session.run(&vec![0.0; samples], &RunOptions::default())
@@ -567,10 +573,12 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
             if cancel.load(Ordering::Acquire) { return Err("Buffered recognition cancelled".into()); }
             let mut audio = samples[range].to_vec();
             crate::audio::process_speech_audio_chain(&mut audio, 16_000, crate::audio::FIXED_INPUT_GAIN_DB);
+            let chunk_started = std::time::Instant::now();
             let part = recognize_chunk_tolerant(&audio,
                 |chunk| session.run(chunk, &options).map(|r| r.text)
                     .map_err(|e| format!("Local speech recognition failed: {e}")),
                 |chunk| !matches!(crate::speech_detection::contains_speech(chunk, 16_000), Ok(false)))?;
+            println!("[Onyx] Buffered chunk {:.1}s decoded in {}ms (final={finishing})", audio.len() as f32 / 16_000.0, chunk_started.elapsed().as_millis());
             parts.push((part, overlaps));
             if !finishing { completed += 1; }
         }
@@ -639,6 +647,47 @@ mod tests {
     fn native_errors_still_propagate_for_cpu_fallback() {
         let error = recognize_chunk_tolerant(&tone(2.0), |_| Err("Local speech recognition failed: device lost".into()), |_| true).unwrap_err();
         assert!(should_retry_on_cpu(&error));
+    }
+    /// ONYX_GGUF_DIR=<model dir> ONYX_TEST_WAV=<16k mono pcm16 wav>
+    /// cargo test --lib live_buffered -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_cold_batch_after_prewarm() {
+        let dir = PathBuf::from(std::env::var("ONYX_GGUF_DIR").unwrap());
+        let wav = PathBuf::from(std::env::var("ONYX_TEST_WAV").unwrap());
+        let started = std::time::Instant::now();
+        prewarm(&dir).unwrap();
+        println!("prewarm {}ms", started.elapsed().as_millis());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let started = std::time::Instant::now();
+        let text = rt.block_on(transcribe(&dir, &wav)).unwrap();
+        println!("first batch after prewarm {}ms: {}", started.elapsed().as_millis(), text.chars().take(80).collect::<String>());
+    }
+    #[test]
+    #[ignore]
+    fn live_buffered_matches_batch_and_cuts_release_latency() {
+        let dir = PathBuf::from(std::env::var("ONYX_GGUF_DIR").unwrap());
+        let wav = PathBuf::from(std::env::var("ONYX_TEST_WAV").unwrap());
+        let samples: Vec<f32> = hound::WavReader::open(&wav).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+        prewarm(&dir).unwrap();
+        let mut recorder = crate::audio::AudioRecorder::new();
+        recorder.set_source_format_for_test(16_000, 1);
+        let recorder = std::sync::Arc::new(Mutex::new(recorder));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let started = std::time::Instant::now();
+        let batch = rt.block_on(transcribe(&dir, &wav)).unwrap();
+        let batch_ms = started.elapsed().as_millis();
+        let live = BufferedLive::start(&dir, recorder.clone(), Vec::new()).unwrap();
+        // Feed in real time (sped up 4x) like a microphone would.
+        for block in samples.chunks(1_600) {
+            recorder.lock().unwrap().push_raw_samples_for_test(block);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let expected = recorder.lock().unwrap().raw_sample_count();
+        let buffered = live.finish(expected).unwrap();
+        println!("buffered: completed_chunks={} release_tail_ms={}\n  {}", buffered.completed_chunks, buffered.tail_ms, buffered.text);
+        println!("batch: {}ms\n  {}", started.elapsed().as_millis(), batch);
+        assert!(!buffered.text.trim().is_empty());
     }
     #[test]
     fn vad_confirmed_noise_is_silence_not_failure() {

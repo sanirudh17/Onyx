@@ -23,6 +23,7 @@ pub mod whisper_server;
 pub mod whisper_runtime;
 pub mod model_cache;
 pub mod ai_postprocess;
+pub mod acp;
 pub mod ai_models;
 pub mod context_detector;
 pub mod debug_log;

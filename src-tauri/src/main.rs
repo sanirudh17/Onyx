@@ -508,6 +508,11 @@ async fn save_settings(
     settings.save(&state.app_dir)?;
     *app.state::<typr_lib::settings::RuntimeSettings>().acceleration.lock().unwrap() = settings.whisper_acceleration.clone();
     *state.settings.lock().unwrap() = settings.clone();
+    // Agent cleanup: stop agents no longer selected, warm the chosen one.
+    if settings.ai_provider != "acp" || old_settings.acp_agent != settings.acp_agent {
+        typr_lib::acp::shutdown();
+    }
+    typr_lib::acp::prewarm(&settings);
     state.recorder.learning.set_enabled(settings.learn_from_corrections);
 
     if mic_changed {
@@ -598,7 +603,7 @@ async fn save_settings(
                     let model_dir = app_dir_clone
                         .join(typr_lib::transcribe_parakeet::model_dir_name(&settings_clone.parakeet_model));
                     println!("[Onyx] Engine/model change to Parakeet: prewarming {:?}", model_dir);
-                    typr_lib::gguf_asr::request_prewarm(&model_dir);
+                    typr_lib::transcribe_parakeet::request_prewarm(&model_dir);
                 }
             }
             "cohere" => {
@@ -641,6 +646,19 @@ async fn set_secondary_hotkey(app: tauri::AppHandle, state: State<'_, AppState>,
 #[tauri::command]
 fn clear_secondary_hotkey(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
     change_shortcuts(&app, &state, |s| s.hotkey_secondary.clear())?; Ok(())
+}
+
+/// Local coding agents Onyx can use for AI cleanup, with install state.
+#[tauri::command]
+async fn acp_agents() -> Result<Vec<typr_lib::acp::AgentStatus>, String> {
+    tauri::async_runtime::spawn_blocking(typr_lib::acp::agents).await.map_err(|e| e.to_string())
+}
+
+/// Models offered by `agent` and the thought levels of `model` (the agent's
+/// current model when empty). Effort levels are model-specific.
+#[tauri::command]
+async fn acp_catalog(agent: String, model: String, effort: String) -> Result<typr_lib::acp::Catalog, String> {
+    typr_lib::acp::catalog(&agent, &model, &effort).await
 }
 
 #[tauri::command]
@@ -956,7 +974,7 @@ fn check_model_downloaded(state: State<AppState>, model_size: String) -> bool {
 
 #[tauri::command]
 fn check_parakeet_downloaded(state: State<AppState>, variant: String) -> bool {
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return false; }
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") { return false; }
     let dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     typr_lib::transcribe_parakeet::model_files_present(&dir)
 }
@@ -974,8 +992,8 @@ async fn download_parakeet_model(
 ) -> Result<(), String> {
     use std::io::Read;
 
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") {
-        return Err("That Parakeet model was retired. Choose Unified English or TDT v3.".into());
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") {
+        return Err("That Parakeet model was retired. Choose Unified English, TDT v3 or Fluid Speech Pro.".into());
     }
 
     let url = typr_lib::transcribe_parakeet::model_download_url(&variant);
@@ -985,6 +1003,19 @@ async fn download_parakeet_model(
     if let Some(artifact) = typr_lib::gguf_asr::parakeet_artifact(&variant) {
         typr_lib::transcribe_parakeet::release_model();
         downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
+        prewarm_local(&app);
+        return Ok(());
+    }
+    if variant == "fluid-pro" {
+        typr_lib::transcribe_parakeet::release_model();
+        for file in typr_lib::transcribe_parakeet::FLUID_PRO_FILES {
+            let dest = target.join(file.name);
+            if dest.metadata().is_ok_and(|m| m.len() == file.bytes) { continue; }
+            downloader::download_verified_model(app.clone(), &typr_lib::transcribe_parakeet::fluid_file_url(file), &dest, file.bytes, file.sha256).await?;
+        }
+        if !typr_lib::transcribe_parakeet::model_files_present(&target) {
+            return Err("Download finished but the model files are incomplete.".to_string());
+        }
         prewarm_local(&app);
         return Ok(());
     }
@@ -1064,7 +1095,7 @@ async fn delete_whisper_model(
 async fn delete_parakeet_model(
     state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    if !matches!(variant.as_str(), "unified-en" | "v3-gguf") { return Err("Unknown current Parakeet model.".into()); }
+    if !matches!(variant.as_str(), "unified-en" | "v3-gguf" | "fluid-pro") { return Err("Unknown current Parakeet model.".into()); }
     if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
     let target = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     tokio::task::spawn_blocking(move || {
@@ -1163,7 +1194,8 @@ fn prewarm_local(app: &tauri::AppHandle) {
         let directory = state.app_dir.join(if engine == "cohere" {
             typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)
         } else { typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model) });
-        typr_lib::gguf_asr::request_prewarm(&directory);
+        if engine == "cohere" { typr_lib::gguf_asr::request_prewarm(&directory); }
+        else { typr_lib::transcribe_parakeet::request_prewarm(&directory); }
         return;
     }
     if engine != "local" {
@@ -1239,6 +1271,7 @@ async fn do_toggle_recording(
             state
                 .recorder
                 .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
+            typr_lib::acp::prewarm(&settings);
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1291,6 +1324,7 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
         typr_lib::debug_log::log(&app_dir, "[Onyx] Exiting app cleanly, stopping whisper server");
         typr_lib::whisper_server::stop_server().await;
         typr_lib::gpu_guard::clear_clean_exit();
+        typr_lib::acp::shutdown();
         std::process::exit(0);
     }
 }
@@ -1367,6 +1401,8 @@ fn main() {
             hotkey_tx: hotkey_tx.clone(),
         })
         .invoke_handler(tauri::generate_handler![
+            acp_agents,
+            acp_catalog,
             window_material,
             get_overlay_snapshot,
             ack_overlay_frame,
@@ -1432,6 +1468,7 @@ fn main() {
             toggle_app_maximize,
         ])
         .setup(move |app| {
+            typr_lib::acp::prewarm(&app.state::<AppState>().settings.lock().unwrap().clone());
             // Recreate the startup entry under the new product name after upgrade.
             if app.state::<AppState>().settings.lock().unwrap().autostart {
                 let _ = app.autolaunch().enable();
@@ -1594,6 +1631,7 @@ fn main() {
                             typr_lib::whisper_server::stop_server().await;
                         });
                         typr_lib::gpu_guard::clear_clean_exit();
+                        typr_lib::acp::shutdown();
                         std::process::exit(0);
                     }
                     _ => {}
@@ -1779,7 +1817,7 @@ fn main() {
                                             Some(&parakeet_dir),
                                             state.dictionary.lock().unwrap().recognition_terms(),
                                         ) {
-                                            Ok(_) => println!("[Onyx] Recording started"),
+                                            Ok(_) => { println!("[Onyx] Recording started"); typr_lib::acp::prewarm(&settings); }
                                             Err(e) => eprintln!("[Onyx] Start recording error: {}", e),
                                         }
                                     }

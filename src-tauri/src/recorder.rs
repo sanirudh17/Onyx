@@ -275,12 +275,16 @@ impl Recorder {
         // is a distinct model path. Start warming now so loading overlaps speech.
         if engine == "parakeet" {
             if let Some(model_dir)=parakeet_model_dir.map(std::path::Path::to_path_buf) {
-                crate::gguf_asr::request_prewarm(&model_dir);
+                transcribe_parakeet::request_prewarm(&model_dir);
             }
         }
-        if engine == "parakeet" && std::env::var("TYPR_PARAKEET_BUFFERED").map(|v| v == "1").unwrap_or(false) {
-            if let Some(model_dir) = parakeet_model_dir.filter(|dir|
-                dir.file_name().is_some_and(|name| name == transcribe_parakeet::model_dir_name("v3"))) {
+        // Fluid Speech Pro is CPU-only: decode completed chunks while the user
+        // speaks so release waits only for the final chunk.
+        let buffered_env = std::env::var("TYPR_PARAKEET_BUFFERED").map(|v| v == "1").unwrap_or(false);
+        if engine == "parakeet" && !self.is_write_active() {
+            if let Some(model_dir) = parakeet_model_dir.filter(|dir| dir.file_name().is_some_and(|name|
+                name == transcribe_parakeet::model_dir_name("fluid-pro")
+                || (buffered_env && name == transcribe_parakeet::model_dir_name("v3")))) {
                 match transcribe_parakeet::start_live_session(model_dir, self.audio_recorder.clone()) {
                     Ok(session) => {
                         *self.parakeet_session.lock().unwrap() = Some(session);
@@ -806,16 +810,11 @@ impl Recorder {
                 &settings.ai_format,
                 &settings.ai_custom_instructions,
             );
-            let budget = ai_postprocess::budget_ms_for_text(&settings.ai_profile, &replaced_stripped);
+            let budget = ai_postprocess::budget_for_settings(settings, &replaced_stripped);
             let ai_started_at = Instant::now();
             let llm = match tokio::time::timeout(
                 Duration::from_millis(budget),
-                ai_postprocess::postprocess_with_fallback(
-                    &settings.groq_api_key,
-                    &replaced_stripped,
-                    &settings.ai_model,
-                    &system_prompt,
-                ),
+                ai_postprocess::postprocess_for_settings(settings, &replaced_stripped, &system_prompt),
             )
             .await
             {

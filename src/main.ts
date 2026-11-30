@@ -1,6 +1,7 @@
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
+import { initAcpPicker } from "./acp-picker";
 import { syncMaterial, waitForMaterial } from "./material";
 import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -44,6 +45,11 @@ interface Settings {
   learningObservationSeconds: number;
   learningSuggestionSeconds: number;
   learningMaxPhraseChars: number;
+  aiProvider: string;
+  acpAgent: string;
+  acpModel: string;
+  acpEffort: string;
+  acpFavorites: string[];
 }
 
 interface AppRule {
@@ -551,6 +557,9 @@ async function loadSettings() {
   // AI post-processing
   currentSettings.writeModel ||= currentSettings.aiModel || AI_MODEL_DEFAULT;
   setAiEnabled(currentSettings.aiEnabled);
+  currentSettings.acpFavorites ||= [];
+  setAiProvider(currentSettings.aiProvider || "groq");
+  acpPicker.refresh();
   setAiModel(currentSettings.aiModel || AI_MODEL_DEFAULT);
   renderWriteMode();
   setAiProfile(currentSettings.aiProfile || "cleanup");
@@ -695,7 +704,7 @@ listen<DownloadProgress>("cuda-download-progress", ({ payload }) => {
 });
 
 function setParakeetModel(variant: string) {
-  const v = ["unified-en", "v3-gguf"].includes(variant) ? variant : "unified-en";
+  const v = ["unified-en", "v3-gguf", "fluid-pro"].includes(variant) ? variant : "unified-en";
   currentSettings.parakeetModel = v;
   parakeetModelSelect.value = v;
   syncCustomSelectDisplay(parakeetModelSelect);
@@ -797,7 +806,7 @@ function syncGroqKeyInputs(value: string) {
 function updateAiKeyWarning() {
   // Tolerate a config written by an older build that has no key field at all: a throw here
   // would abort loadSettings and leave the whole window half-populated.
-  const missing = currentSettings.aiEnabled && !(currentSettings.groqApiKey || "").trim();
+  const missing = currentSettings.aiEnabled && currentSettings.aiProvider !== "acp" && !(currentSettings.groqApiKey || "").trim();
   aiKeyMissingNote.classList.toggle("hidden", !missing);
   document.getElementById("write-key-note")?.classList.toggle("hidden", !currentSettings.writeEnabled || !!(currentSettings.groqApiKey || "").trim());
 }
@@ -1273,6 +1282,28 @@ aiGroqKey.addEventListener("change", () => void saveGroqKeyAndRefresh());
 aiOff.addEventListener("click", () => {
   setAiEnabled(false);
   saveSettings();
+});
+
+// AI provider: Groq (API key) or a local coding agent over ACP.
+const acpPicker = initAcpPicker(() => currentSettings, () => saveSettings());
+function setAiProvider(provider: string) {
+  const acp = provider === "acp";
+  currentSettings.aiProvider = acp ? "acp" : "groq";
+  document.getElementById("ai-provider-groq")!.classList.toggle("active", !acp);
+  document.getElementById("ai-provider-acp")!.classList.toggle("active", acp);
+  document.getElementById("ai-acp-row")!.classList.toggle("hidden", !acp);
+  document.getElementById("ai-groq-row")!.classList.toggle("hidden", acp);
+  document.getElementById("ai-model-settings")!.classList.toggle("hidden", acp);
+  updateAiKeyWarning();
+}
+document.getElementById("ai-provider-groq")!.addEventListener("click", () => {
+  setAiProvider("groq");
+  saveSettings();
+});
+document.getElementById("ai-provider-acp")!.addEventListener("click", () => {
+  setAiProvider("acp");
+  saveSettings();
+  acpPicker.refresh();
 });
 
 aiOn.addEventListener("click", () => {
