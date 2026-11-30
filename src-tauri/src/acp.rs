@@ -78,6 +78,9 @@ fn resolve(program: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Resolve an installed CLI by name (PATH and common per-user folders).
+pub fn resolve_program(program: &str) -> Option<PathBuf> { resolve(program) }
+
 fn command_for(path: &PathBuf, args: &[&str]) -> Command {
     let is_script = path.extension().and_then(|e| e.to_str())
         .is_some_and(|e| e.eq_ignore_ascii_case("cmd") || e.eq_ignore_ascii_case("bat"));
@@ -440,6 +443,11 @@ pub fn prewarm(settings: &crate::settings::Settings) {
 }
 
 pub fn prewarm_target(target: Target) {
+    // Claude Code uses the voice-optimized headless path, not an ACP session.
+    if target.agent == "claude" {
+        std::thread::spawn(move || crate::claude_fast::prespawn(&target.model, &target.effort));
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         if let Ok(agent) = agent(&target.agent).await {
             if let Err(error) = ensure_prepared(&agent, &target.model, &target.effort).await {
@@ -510,6 +518,7 @@ pub(crate) fn extract_marked(reply: &str) -> String {
 pub const AGENT_CONTRACT: &str = "\n\nYou are being called as a pure text-transformation function by a dictation app, not as a coding agent. Do not use any tools, do not read or write files, do not run commands, do not ask questions and do not explain. Apply the instructions above to the transcript below and reply with only the resulting text wrapped exactly as <onyx>RESULT</onyx>.";
 
 pub fn shutdown() {
+    crate::claude_fast::shutdown();
     registry().lock().unwrap().clear();
 }
 

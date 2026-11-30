@@ -24,6 +24,7 @@ pub mod whisper_runtime;
 pub mod model_cache;
 pub mod ai_postprocess;
 pub mod acp;
+pub mod claude_fast;
 pub mod media_control;
 pub mod local_llm;
 pub mod pause_skip;

@@ -156,7 +156,9 @@ async fn rewrite_with_agent(
     let prompt = format!("{EDIT_PROMPT}{}\n\n{}", crate::acp::AGENT_CONTRACT,
         editing_payload(original, instruction, previous_instruction));
     let request = async {
-        let reply = crate::acp::complete(&target, &prompt).await
+        let reply = if target.agent == "claude" {
+            crate::claude_fast::complete(&target.model, &target.effort, &prompt, std::time::Duration::from_secs(45)).await
+        } else { crate::acp::complete(&target, &prompt).await }
             .map_err(|error| format!("Write Mode's agent failed ({error}). Your selected text was kept."))?;
         let output = crate::acp::extract_marked(&reply);
         if output.trim().is_empty()

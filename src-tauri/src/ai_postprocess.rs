@@ -1595,7 +1595,11 @@ async fn postprocess_acp(target: &crate::acp::Target, text: &str, system_prompt:
     }
     let (system_content, user_content) = build_chat_messages(system_prompt, text);
     let prompt = format!("{system_content}{}\n\n{user_content}", crate::acp::AGENT_CONTRACT);
-    let reply = crate::acp::complete(target, &prompt).await?;
+    let reply = if target.agent == "claude" {
+        crate::claude_fast::complete(&target.model, &target.effort, &prompt, Duration::from_secs(20)).await?
+    } else {
+        crate::acp::complete(target, &prompt).await?
+    };
     let cleaned = sanitize_output(&crate::acp::extract_marked(&reply));
     if cleaned.is_empty() { return Err("The agent returned empty output".into()); }
     if has_reasoning_leak(&cleaned) { return Err("The agent leaked reasoning into its output".into()); }
