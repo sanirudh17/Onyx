@@ -313,6 +313,18 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn prompt_mode_uses_its_own_model_only_when_custom() {
+        let mut s = Settings::default();
+        s.ai_provider = "groq".into(); s.ai_model = "qwen/qwen3.8-27b".into();
+        s.prompt_provider = "acp".into(); s.prompt_acp_agent = "claude".into(); s.prompt_acp_model = "opus".into();
+        assert_eq!(s.for_prompt_mode().ai_provider, "groq");
+        s.prompt_model_mode = "custom".into();
+        let prompt = s.for_prompt_mode();
+        assert_eq!((prompt.ai_provider.as_str(), prompt.acp_agent.as_str(), prompt.acp_model.as_str()), ("acp", "claude", "opus"));
+        assert_eq!(prompt.ai_model, "qwen/qwen3.8-27b");
+        assert_eq!(s.ai_provider, "groq");
+    }
     use super::*;
     #[test]
     fn local_dictation_does_not_require_background_cloud_services() {
