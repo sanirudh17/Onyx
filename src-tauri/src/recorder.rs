@@ -54,6 +54,8 @@ pub struct Recorder {
     // Optional buffered decoding for legacy Parakeet TDT exports
     parakeet_session: Arc<Mutex<Option<crate::transcribe_parakeet::ParakeetLiveSession>>>,
     unified_session: Arc<Mutex<Option<crate::gguf_stream::Live>>>,
+    // Chunk decoding during capture for batch-only GGUF models (Cohere, Parakeet TDT GGUF)
+    gguf_buffered: Arc<Mutex<Option<crate::gguf_asr::BufferedLive>>>,
     review_saves: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     write_session: Arc<Mutex<Option<crate::write_mode::Session>>>,
     write_cancel: Arc<Mutex<Option<crate::write_mode::Cancellation>>>,
@@ -82,6 +84,7 @@ impl Recorder {
             session_context: Arc::new(Mutex::new(None)),
             parakeet_session: Arc::new(Mutex::new(None)),
             unified_session: Arc::new(Mutex::new(None)),
+            gguf_buffered: Arc::new(Mutex::new(None)),
             review_saves: Arc::new(Mutex::new(Vec::new())),
             write_session: Arc::new(Mutex::new(None)),
             write_cancel: Arc::new(Mutex::new(None)),
@@ -201,7 +204,7 @@ impl Recorder {
         mic_name: &str,
         session_override: Option<String>,
         engine: &str,
-        _retired_model_dir: Option<&std::path::Path>,
+        cohere_model_dir: Option<&std::path::Path>,
         parakeet_model_dir: Option<&std::path::Path>,
         recognition_terms: Vec<String>,
     ) -> Result<(), String> {
@@ -251,6 +254,7 @@ impl Recorder {
                 *self.session_context.lock().unwrap() = None;
                 *self.parakeet_session.lock().unwrap() = None;
                 *self.unified_session.lock().unwrap() = None;
+                *self.gguf_buffered.lock().unwrap() = None;
                 let _ = app.emit("recording-state", RecordingState::Ready);
                 update_overlay(app, &RecordingState::Ready, false);
                 return Err(e);
@@ -266,6 +270,7 @@ impl Recorder {
 
         *self.parakeet_session.lock().unwrap() = None;
         *self.unified_session.lock().unwrap() = None;
+        *self.gguf_buffered.lock().unwrap() = None;
         // Legacy TDT exports remain offline by default; native Unified streaming
         // is a distinct model path. Start warming now so loading overlaps speech.
         if engine == "parakeet" {
@@ -289,9 +294,26 @@ impl Recorder {
         if engine == "parakeet" && !self.is_write_active() {
             if let Some(directory) = parakeet_model_dir.filter(|dir| dir.file_name().is_some_and(|n|
                 n == transcribe_parakeet::model_dir_name("unified-en"))) {
-                match crate::gguf_stream::Live::start(directory, self.audio_recorder.clone(), recognition_terms) {
+                match crate::gguf_stream::Live::start(directory, self.audio_recorder.clone(), recognition_terms.clone()) {
                     Ok(live) => { *self.unified_session.lock().unwrap() = Some(live); }
                     Err(error) => eprintln!("[Onyx] Unified streaming unavailable; retaining batch path: {error}"),
+                }
+            }
+        }
+
+        // Batch-only GGUF models: recognize completed chunks while the user is
+        // still speaking, so release only waits for the final chunk.
+        if !self.is_write_active() && self.unified_session.lock().unwrap().is_none() {
+            let buffered_dir = match engine {
+                "cohere" => cohere_model_dir,
+                "parakeet" => parakeet_model_dir.filter(|dir| dir.join("model.gguf").is_file()),
+                _ => None,
+            };
+            if let Some(directory) = buffered_dir {
+                if engine == "cohere" { crate::gguf_asr::request_prewarm(directory); }
+                match crate::gguf_asr::BufferedLive::start(directory, self.audio_recorder.clone(), recognition_terms) {
+                    Ok(live) => { *self.gguf_buffered.lock().unwrap() = Some(live); }
+                    Err(error) => eprintln!("[Onyx] Buffered recognition unavailable; retaining batch path: {error}"),
                 }
             }
         }
@@ -308,6 +330,7 @@ impl Recorder {
         app_dir: &PathBuf,
     ) -> Result<String, String> {
         let transcription_started_at = Instant::now();
+        let _ = crate::gguf_asr::take_unrecognized_chunks();
 
         let cancelled = self.write_cancel.lock().unwrap().as_ref().is_some_and(|c| c.check().is_err());
         if cancelled {
@@ -353,7 +376,11 @@ impl Recorder {
 
         let temp_path = app_dir.join(format!("capture-{capture_id}.wav"));
         let parakeet_model_dir = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));
-        let parakeet_live = settings.engine == "parakeet" && (self.parakeet_session.lock().unwrap()
+        let cohere_model_dir = app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model));
+        let buffered_dir = if settings.engine == "cohere" { &cohere_model_dir } else { &parakeet_model_dir };
+        let buffered_live = matches!(settings.engine.as_str(), "cohere" | "parakeet") && self.gguf_buffered.lock().unwrap()
+            .as_ref().is_some_and(|session| &session.model_dir == buffered_dir);
+        let parakeet_live = buffered_live || settings.engine == "parakeet" && (self.parakeet_session.lock().unwrap()
             .as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir)
             || self.unified_session.lock().unwrap().as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir));
         let mut wav_requested = !parakeet_live;
@@ -430,6 +457,7 @@ impl Recorder {
                 notify_user(app, toast);
                 *self.parakeet_session.lock().unwrap() = None;
                 *self.unified_session.lock().unwrap() = None;
+                *self.gguf_buffered.lock().unwrap() = None;
                 self.audio_recorder.lock().unwrap().clear_samples();
                 if wav_requested { let _ = std::fs::remove_file(&temp_path); }
                 self.reset_ready(app);
@@ -455,8 +483,21 @@ impl Recorder {
             "cloud" => {
                 transcribe_groq::transcribe_groq(&settings.groq_api_key, &temp_path, &prompt, &settings.cloud_model).await
             }
-            "cohere" => crate::transcribe_cohere::transcribe_cohere(
-                &app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model)), &temp_path).await,
+            "cohere" => {
+                match self.finish_buffered(&cohere_model_dir, app_dir, capture_id).await {
+                    Some(Ok(text)) => Ok(text),
+                    other => {
+                        if let Some(Err(error)) = other { crate::debug_log::log(app_dir, &format!("Cohere buffered recovery: {error}")); }
+                        async {
+                            if !wav_requested {
+                                wav_requested = true;
+                                self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app))?;
+                            }
+                            crate::transcribe_cohere::transcribe_cohere(&cohere_model_dir, &temp_path).await
+                        }.await
+                    }
+                }
+            }
             "parakeet" => {
                 let model_dir = parakeet_model_dir;
                 // No prompt: transducer models have no equivalent of Whisper's prompt window,
@@ -474,6 +515,8 @@ impl Recorder {
                 } else if let Some(session) = session.filter(|s| s.model_dir == model_dir) {
                     Some(tokio::task::spawn_blocking(move || session.finish()).await
                         .map_err(|e| format!("Parakeet finish task failed: {e}")).and_then(|result| result))
+                } else if let Some(result) = self.finish_buffered(&model_dir, app_dir, capture_id).await {
+                    Some(result.map(|text| transcribe_parakeet::ParakeetBufferedResult { text, completed_chunks: 0, tail_ms: 0 }))
                 } else { None };
                 match live_result {
                     Some(Ok(result)) => {
@@ -506,6 +549,7 @@ impl Recorder {
         // capture samples. Workers must never read the next session's buffer.
         *self.parakeet_session.lock().unwrap() = None;
         *self.unified_session.lock().unwrap() = None;
+        *self.gguf_buffered.lock().unwrap() = None;
         // Preserve failed dictations before clearing capture memory. Write Mode
         // commands remain ephemeral; normal recovery is bounded and local only.
         let mut recovery_failed = false;
@@ -536,7 +580,14 @@ impl Recorder {
         // AI cleanup pass below; we only reset to Ready just before pasting, so the spinner
         // covers the AI latency instead of clearing ~1-2s early. Every exit path resets.
         let raw_text = match transcribe_result {
-            Ok(text) => text,
+            Ok(text) => {
+                let unclear = crate::gguf_asr::take_unrecognized_chunks();
+                if unclear > 0 {
+                    crate::debug_log::log(app_dir, &format!("RECOVERY capture={capture_id} unclear_chunks={unclear}; kept recognized remainder"));
+                    notify_user(app, "Part of this recording was unclear, so a few words may be missing.");
+                }
+                text
+            }
             Err(e) => {
                 // Transcription failures were equally invisible in typr.log.
                 crate::debug_log::log(app_dir, &format!("transcribe failed: {}", e));
@@ -549,6 +600,20 @@ impl Recorder {
             raw_text, duration_secs, capture_id, transcription_started_at,
             session_context, write_session, observation, settings: settings.clone(), deliver: true,
         }).await
+    }
+
+    /// Join the capture-time GGUF chunk decoder for `model_dir`, if one ran.
+    async fn finish_buffered(&self, model_dir: &std::path::Path, app_dir: &PathBuf, capture_id: u128) -> Option<Result<String, String>> {
+        let live = self.gguf_buffered.lock().unwrap().take().filter(|s| s.model_dir == model_dir)?;
+        let expected = self.audio_recorder.lock().unwrap().raw_sample_count();
+        let result = tokio::task::spawn_blocking(move || live.finish(expected)).await
+            .map_err(|e| format!("Buffered recognition finish task failed: {e}")).and_then(|r| r);
+        Some(result.map(|result| {
+            crate::debug_log::log(app_dir, &format!(
+                "PERF capture={capture_id} gguf_path=Buffered completed_chunks={} tail_decode_ms={} wav_saved=false",
+                result.completed_chunks, result.tail_ms));
+            result.text
+        }))
     }
 
     async fn finish_transcript(&self, app: &AppHandle,
@@ -984,6 +1049,7 @@ impl Recorder {
         *state = RecordingState::Ready;
         *self.parakeet_session.lock().unwrap() = None;
         *self.unified_session.lock().unwrap() = None;
+        *self.gguf_buffered.lock().unwrap() = None;
         self.write_session.lock().unwrap().take();
         self.write_cancel.lock().unwrap().take();
         crate::overlay::set_write_mode(app, false);

@@ -387,6 +387,79 @@ fn should_retry_on_cpu(error: &str) -> bool {
         || error.starts_with("Could not start the local speech decoder:")
 }
 
+/// Chunks of the most recent recognition that stayed empty although the VAD
+/// could not rule out speech. Read (and reset) by the recorder for a warning.
+static LAST_UNRECOGNIZED_CHUNKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Number of chunks the previous capture could not recognize, resetting it.
+pub fn take_unrecognized_chunks() -> usize {
+    LAST_UNRECOGNIZED_CHUNKS.swap(0, std::sync::atomic::Ordering::SeqCst)
+}
+pub(crate) fn add_unrecognized_chunks(count: usize) {
+    if count > 0 { LAST_UNRECOGNIZED_CHUNKS.fetch_add(count, std::sync::atomic::Ordering::SeqCst); }
+}
+
+/// Outcome of recognizing one chunk. `Unclear` means every recovery attempt
+/// still produced no text for audio that might contain speech.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ChunkText { Text(String), Silent, Unclear }
+
+/// Recognize one chunk with bounded recovery. Previously a single empty chunk
+/// (a breath, keyboard noise or a cough the VAD could not rule out) failed the
+/// entire dictation, and Retry failed identically because the audio is the
+/// same. Now: retry with fresh silence context, then as two halves; if the
+/// chunk is still empty it is reported `Unclear` and the rest of the
+/// dictation is kept. Native/driver errors still propagate for CPU fallback.
+pub(crate) fn recognize_chunk_tolerant(
+    samples: &[f32],
+    mut run: impl FnMut(&[f32]) -> Result<String, String>,
+    might_contain_speech: impl Fn(&[f32]) -> bool,
+) -> Result<ChunkText, String> {
+    if crate::speech_detection::confidently_silent_chunk(samples, 16_000) { return Ok(ChunkText::Silent); }
+    let text = run(samples)?;
+    if !text.trim().is_empty() { return Ok(ChunkText::Text(text.trim().to_string())); }
+    if !might_contain_speech(samples) { return Ok(ChunkText::Silent); }
+    // 1. Fresh leading/trailing context: encoders often drop a clipped word
+    //    at a hard boundary and return nothing for an otherwise short chunk.
+    let mut padded = vec![0.0; 8_000];
+    padded.extend_from_slice(samples);
+    padded.extend(std::iter::repeat(0.0).take(8_000));
+    let text = run(&padded)?;
+    if !text.trim().is_empty() { return Ok(ChunkText::Text(text.trim().to_string())); }
+    // 2. Two halves: a long chunk dominated by noise can hide a short phrase.
+    if samples.len() >= 4 * 16_000 {
+        let mid = samples.len() / 2;
+        let mut pieces = Vec::new();
+        for half in [&samples[..mid], &samples[mid..]] {
+            let mut padded = vec![0.0; 4_000];
+            padded.extend_from_slice(half);
+            padded.extend(std::iter::repeat(0.0).take(4_000));
+            let text = run(&padded)?;
+            if !text.trim().is_empty() { pieces.push(text.trim().to_string()); }
+        }
+        if !pieces.is_empty() { return Ok(ChunkText::Text(pieces.join(" "))); }
+    }
+    Ok(ChunkText::Unclear)
+}
+
+/// Merge recognized chunk texts, failing only when nothing at all was
+/// recognized despite unclear speech (then the recording is kept for retry).
+pub(crate) fn merge_tolerant(parts: Vec<(ChunkText, bool)>) -> Result<String, String> {
+    let unclear = parts.iter().filter(|(p, _)| *p == ChunkText::Unclear).count();
+    let timed: Vec<_> = parts.into_iter().map(|(part, overlaps_previous)| crate::audio_chunker::TimedChunkText {
+        text: match part { ChunkText::Text(text) => text, _ => String::new() }, words: None, overlaps_previous,
+    }).collect();
+    let merged = crate::audio_chunker::merge_timed_chunks(&timed);
+    if merged.trim().is_empty() && unclear > 0 {
+        return Err("The local model could not recognize this recording; it was kept so you can retry.".into());
+    }
+    if unclear > 0 {
+        eprintln!("[Onyx] {unclear} chunk(s) produced no text after recovery; kept the recognized remainder");
+        add_unrecognized_chunks(unclear);
+    }
+    Ok(merged)
+}
+
 fn decode_samples(model: &Model, samples: &[f32], vocabulary: &[String]) -> Result<String, String> {
         let mut options = RunOptions::default();
         if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
@@ -398,20 +471,117 @@ fn decode_samples(model: &Model, samples: &[f32], vocabulary: &[String]) -> Resu
             .map_err(|e| format!("Could not start the local speech decoder: {e}"))?;
         let mut parts = Vec::new();
         for chunk in crate::audio_chunker::split_into_chunks(samples, 16_000) {
-            let text = if crate::speech_detection::confidently_silent_chunk(chunk.samples, 16_000) {
-                String::new()
-            } else {
-                let result = session.run(chunk.samples, &options)
-                    .map_err(|e| format!("Local speech recognition failed: {e}"))?;
-                if result.text.trim().is_empty()
-                    && !matches!(crate::speech_detection::contains_speech(chunk.samples, 16_000), Ok(false)) {
-                    return Err("The local model could not recognize a speech chunk; refusing incomplete text.".into());
-                }
-                result.text.trim().to_string()
-            };
-            parts.push(crate::audio_chunker::TimedChunkText { text, words: None, overlaps_previous: chunk.overlaps_previous });
+            let part = recognize_chunk_tolerant(chunk.samples,
+                |audio| session.run(audio, &options).map(|r| r.text)
+                    .map_err(|e| format!("Local speech recognition failed: {e}")),
+                |audio| !matches!(crate::speech_detection::contains_speech(audio, 16_000), Ok(false)))?;
+            parts.push((part, chunk.overlaps_previous));
         }
-        Ok(crate::audio_chunker::merge_timed_chunks(&parts))
+        merge_tolerant(parts)
+}
+
+/// Decode completed chunks while the user is still speaking, for batch-only
+/// GGUF models (Cohere Transcribe, Parakeet TDT GGUF). At release only the
+/// final chunk remains, instead of the whole recording. The microphone buffer
+/// stays authoritative: any error falls back to the complete-WAV batch path.
+pub struct BufferedLive {
+    pub model_dir: PathBuf,
+    finish_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    cancel_signal: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<std::thread::JoinHandle<Result<BufferedResult, String>>>,
+}
+pub struct BufferedResult { pub text: String, pub completed_chunks: usize, pub raw_samples: usize, pub tail_ms: u128 }
+
+impl BufferedLive {
+    pub fn start(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio::AudioRecorder>>, vocabulary: Vec<String>) -> Result<Self, String> {
+        if !directory.join("model.gguf").is_file() { return Err("Model not downloaded".into()); }
+        let source_rate = recorder.lock().map_err(|_| "Audio recorder lock poisoned")?.source_sample_rate();
+        if source_rate == 0 { return Err("Invalid microphone format".into()); }
+        let finish_signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_signal = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (finish, cancel) = (finish_signal.clone(), cancel_signal.clone());
+        let dir = directory.to_path_buf();
+        let worker = std::thread::Builder::new().name("typr-gguf-buffered".into()).spawn(move || {
+            buffered_worker(&dir, recorder, source_rate, &vocabulary, &finish, &cancel)
+        }).map_err(|e| format!("Could not start buffered recognition: {e}"))?;
+        Ok(Self { model_dir: directory.to_path_buf(), finish_signal, cancel_signal, worker: Some(worker) })
+    }
+
+    /// Call after the microphone has stopped. Verifies every raw sample was
+    /// consumed; otherwise the caller must use the complete recording.
+    pub fn finish(mut self, expected_raw_samples: usize) -> Result<BufferedResult, String> {
+        let started = std::time::Instant::now();
+        self.finish_signal.store(true, std::sync::atomic::Ordering::Release);
+        let worker = self.worker.take().ok_or("Buffered worker already joined")?;
+        worker.thread().unpark();
+        let mut result = worker.join().map_err(|_| "Buffered recognition worker panicked".to_string())??;
+        if result.raw_samples != expected_raw_samples { return Err("Buffered recognition did not drain the complete microphone buffer".into()); }
+        result.tail_ms = started.elapsed().as_millis();
+        Ok(result)
+    }
+}
+impl Drop for BufferedLive {
+    fn drop(&mut self) {
+        self.cancel_signal.store(true, std::sync::atomic::Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            worker.thread().unpark();
+            // Cooperative: the worker checks cancellation between chunks.
+            if worker.is_finished() { let _ = worker.join(); }
+        }
+    }
+}
+
+fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio::AudioRecorder>>, source_rate: u32,
+    vocabulary: &[String], finish: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool,
+) -> Result<BufferedResult, String> {
+    use std::sync::atomic::Ordering;
+    prewarm(directory)?;
+    let model = load(&directory.join("model.gguf"))?;
+    let device = model.device().map_err(|e| format!("Could not identify inference device: {e}"))?;
+    let mut options = RunOptions::default();
+    if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
+    let mut session = model.session_with(&session_options(device.device_type))
+        .map_err(|e| format!("Could not start the local speech decoder: {e}"))?;
+    let mut resampler = crate::audio::StreamingResampler::new(source_rate, 16_000);
+    let mut filter = crate::audio::StreamingPreprocessor::new(16_000, 0.0);
+    let mut planner = crate::audio_chunker::ChunkPlanner::new(16_000);
+    let (mut samples, mut planning) = (Vec::<f32>::new(), Vec::<f32>::new());
+    let mut parts = Vec::new();
+    let mut cursor = 0;
+    let mut completed = 0;
+    loop {
+        if cancel.load(Ordering::Acquire) { return Err("Buffered recognition cancelled".into()); }
+        // Read the stop flag BEFORE the snapshot so the final read includes
+        // every sample delivered before the microphone paused.
+        let finishing = finish.load(Ordering::Acquire);
+        let (raw, end, rate, channels) = recorder.lock().map_err(|_| "Audio recorder lock poisoned")?.get_raw_samples_from(cursor);
+        if rate != source_rate || channels == 0 { return Err("Audio format changed during dictation".into()); }
+        cursor = end;
+        let mono = crate::audio::downmix_to_mono(&raw, channels);
+        let mut fresh = resampler.process(&mono);
+        if finishing { fresh.extend(resampler.finish()); }
+        samples.extend_from_slice(&fresh);
+        filter.highpass_only(&mut fresh);
+        planning.extend(fresh);
+        for (range, overlaps) in planner.advance(&planning, finishing) {
+            if cancel.load(Ordering::Acquire) { return Err("Buffered recognition cancelled".into()); }
+            let mut audio = samples[range].to_vec();
+            crate::audio::process_speech_audio_chain(&mut audio, 16_000, crate::audio::FIXED_INPUT_GAIN_DB);
+            let part = recognize_chunk_tolerant(&audio,
+                |chunk| session.run(chunk, &options).map(|r| r.text)
+                    .map_err(|e| format!("Local speech recognition failed: {e}")),
+                |chunk| !matches!(crate::speech_detection::contains_speech(chunk, 16_000), Ok(false)))?;
+            parts.push((part, overlaps));
+            if !finishing { completed += 1; }
+        }
+        if finishing {
+            if samples.is_empty() { return Err("No audio captured".into()); }
+            let text = merge_tolerant(parts)?;
+            note_run(&directory.join("model.gguf"));
+            return Ok(BufferedResult { text, completed_chunks: completed, raw_samples: cursor, tail_ms: 0 });
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(150));
+    }
 }
 
 #[cfg(test)]
@@ -419,10 +589,60 @@ mod tests {
     use super::*;
     #[test]
     fn recognition_quality_does_not_disable_acceleration() {
-        assert!(!should_retry_on_cpu("The local model could not recognize a speech chunk; refusing incomplete text."));
+        assert!(!should_retry_on_cpu("The local model could not recognize this recording; it was kept so you can retry."));
         assert!(!should_retry_on_cpu("Local speech recognition requires a mono 16 kHz PCM16 recording."));
         assert!(should_retry_on_cpu("Local speech recognition failed: device lost"));
         assert!(should_retry_on_cpu("Could not start the local speech decoder: allocation failed"));
+    }
+    fn tone(seconds: f32) -> Vec<f32> {
+        (0..(seconds * 16_000.0) as usize).map(|i| (i as f32 * 0.07).sin() * 0.2).collect()
+    }
+    #[test]
+    fn one_unclear_chunk_no_longer_discards_the_whole_dictation() {
+        // Regression: "Recognition failed. Your recording was saved" and Retry
+        // failing identically, because a single empty chunk aborted everything.
+        let audio = tone(6.0);
+        let unclear = recognize_chunk_tolerant(&audio, |_| Ok(String::new()), |_| true).unwrap();
+        assert_eq!(unclear, ChunkText::Unclear);
+        let merged = merge_tolerant(vec![
+            (ChunkText::Text("First part.".into()), false), (unclear, false),
+            (ChunkText::Text("Last part.".into()), false)]).unwrap();
+        assert!(merged.contains("First part.") && merged.contains("Last part."));
+        assert!(take_unrecognized_chunks() >= 1);
+    }
+    #[test]
+    fn empty_chunk_recovers_with_fresh_silence_context() {
+        let audio = tone(2.0);
+        let mut calls = 0;
+        let result = recognize_chunk_tolerant(&audio, |input| {
+            calls += 1;
+            Ok(if input.len() > audio.len() { "Hello there".into() } else { String::new() })
+        }, |_| true).unwrap();
+        assert_eq!(result, ChunkText::Text("Hello there".into()));
+        assert_eq!(calls, 2);
+    }
+    #[test]
+    fn long_noisy_chunk_recovers_a_phrase_from_a_half() {
+        let audio = tone(10.0);
+        let half = audio.len() / 2;
+        let result = recognize_chunk_tolerant(&audio, |input| {
+            Ok(if input.len() < half + 9_000 && input.len() > half { "found it".into() } else { String::new() })
+        }, |_| true).unwrap();
+        assert_eq!(result, ChunkText::Text("found it found it".into()));
+    }
+    #[test]
+    fn nothing_recognized_still_keeps_the_recording_for_retry() {
+        assert!(merge_tolerant(vec![(ChunkText::Unclear, false)]).is_err());
+        assert_eq!(merge_tolerant(vec![(ChunkText::Silent, false)]).unwrap(), "");
+    }
+    #[test]
+    fn native_errors_still_propagate_for_cpu_fallback() {
+        let error = recognize_chunk_tolerant(&tone(2.0), |_| Err("Local speech recognition failed: device lost".into()), |_| true).unwrap_err();
+        assert!(should_retry_on_cpu(&error));
+    }
+    #[test]
+    fn vad_confirmed_noise_is_silence_not_failure() {
+        assert_eq!(recognize_chunk_tolerant(&tone(2.0), |_| Ok(String::new()), |_| false).unwrap(), ChunkText::Silent);
     }
     #[test]
     fn missing_model_is_rejected_before_native_loading() {

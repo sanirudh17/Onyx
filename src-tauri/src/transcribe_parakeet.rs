@@ -164,7 +164,23 @@ fn decode_chunk(recognizer: &sherpa_onnx::OfflineRecognizer, audio: &[f32],
         recognizer.decode(&retry);
         result=retry.get_result().ok_or("Parakeet returned no recovery result")?;
         if result.text.trim().is_empty() {
-            return Err("Parakeet could not recognize a speech chunk. The recording needs recovery.".into());
+            // Shared bounded recovery (fresh context, then halves). A chunk that
+            // stays empty no longer discards every other recognized chunk.
+            let recovered = crate::gguf_asr::recognize_chunk_tolerant(audio, |input| {
+                let stream = recognizer.create_stream();
+                stream.accept_waveform(16_000, input);
+                recognizer.decode(&stream);
+                Ok(stream.get_result().map(|r| r.text).unwrap_or_default())
+            }, |_| true)?;
+            let text = match recovered {
+                crate::gguf_asr::ChunkText::Text(text) => text,
+                _ => {
+                    eprintln!("[Onyx] Parakeet chunk produced no text after recovery; keeping the remainder");
+                    crate::gguf_asr::add_unrecognized_chunks(1);
+                    String::new()
+                }
+            };
+            return Ok(audio_chunker::TimedChunkText { text, words: None, overlaps_previous });
         }
     }
     let mut words = timed_words(&result, 0.0);

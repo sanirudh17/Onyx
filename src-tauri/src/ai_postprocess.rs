@@ -1379,13 +1379,46 @@ async fn postprocess_attempts(api_key: &str, text: &str, model: &str, system_pro
         }).await
 }
 
+/// When the primary cleanup model has not answered by now, start the alternate
+/// in parallel. Typical Groq cleanups finish in well under a second.
+const HEDGE_AFTER_MS: u64 = 2_500;
+
 async fn run_model_chain<F, Fut>(resolved: String, fallback: Option<String>, system_prompt: &str, primary_budget: u64, mut attempt: F)
     -> Result<PostprocessResult, String>
 where F: FnMut(String, String) -> Fut,
       Fut: std::future::Future<Output = Result<(String, bool), String>> {
-    let primary = tokio::time::timeout(Duration::from_millis(primary_budget),
-        attempt(resolved.clone(), system_prompt.to_string())).await
-        .unwrap_or_else(|_| Err(format!("AI primary model exceeded {primary_budget}ms; trying alternate cleanup")));
+    // Hedged request: a slow primary used to consume its whole budget before
+    // the alternate model even started, so a stalled provider cost ~7s and
+    // then still failed. After HEDGE_AFTER_MS, race the alternate alongside it
+    // and take whichever accepted result arrives first.
+    let hedge_ms = primary_budget.min(HEDGE_AFTER_MS);
+    let primary_future = attempt(resolved.clone(), system_prompt.to_string());
+    tokio::pin!(primary_future);
+    let primary = match tokio::time::timeout(Duration::from_millis(hedge_ms), &mut primary_future).await {
+        Ok(result) => result,
+        Err(_) => match fallback.clone() {
+            None => tokio::time::timeout(Duration::from_millis(primary_budget.saturating_sub(hedge_ms).max(1)), &mut primary_future).await
+                .unwrap_or_else(|_| Err(format!("AI primary model exceeded {primary_budget}ms; trying alternate cleanup"))),
+            Some(alternate) => {
+                let alternate_future = attempt(alternate.clone(), system_prompt.to_string());
+                tokio::pin!(alternate_future);
+                let as_primary = |(text, recovered)| PostprocessResult { text, model: resolved.clone(), recovered, retried: false };
+                let as_alternate = |(text, recovered)| PostprocessResult { text, model: alternate.clone(), recovered, retried: true };
+                return tokio::select! {
+                    first = &mut primary_future => match first {
+                        Ok(ok) => Ok(as_primary(ok)),
+                        Err(primary_err) => alternate_future.await.map(as_alternate)
+                            .map_err(|e| format!("{primary_err} (fallback {alternate} also failed: {e})")),
+                    },
+                    first = &mut alternate_future => match first {
+                        Ok(ok) => Ok(as_alternate(ok)),
+                        Err(alternate_err) => primary_future.await.map(as_primary)
+                            .map_err(|e| format!("{e} (fallback {alternate} also failed: {alternate_err})")),
+                    },
+                };
+            }
+        },
+    };
     let primary_err = match primary {
         Ok((text, recovered)) => return Ok(PostprocessResult { text, model: resolved, recovered, retried: false }),
         Err(e) => e,
