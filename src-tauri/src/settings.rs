@@ -93,7 +93,11 @@ pub struct Settings {
     #[serde(rename="acpEffort",default="default_acp_effort")] pub acp_effort: String,
     /// Starred models as "agent::model".
     #[serde(rename="acpFavorites",default)] pub acp_favorites: Vec<String>,
+    /// AI cleanup strength: "clean" (removes filler, false starts and
+    /// self-corrections) or "light" (punctuation/spelling only).
+    #[serde(rename="aiEditing",default="default_ai_editing")] pub ai_editing: String,
 }
+fn default_ai_editing()->String {"clean".into()}
 fn default_ai_provider()->String {"groq".into()}
 fn default_acp_agent()->String {"claude".into()}
 fn default_acp_effort()->String {"low".into()}
@@ -192,6 +196,7 @@ impl Default for Settings {
             acp_model: String::new(),
             acp_effort: default_acp_effort(),
             acp_favorites: Vec::new(),
+            ai_editing: default_ai_editing(),
         }
     }
 }

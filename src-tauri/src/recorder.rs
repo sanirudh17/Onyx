@@ -804,12 +804,12 @@ impl Recorder {
             // modifiers (Tone / Formatting / Custom Instructions). The modifiers land last so an
             // explicit setting overrides the profile's built-in style, but they can never
             // loosen the contract.
-            let system_prompt = ai_postprocess::build_system_prompt(
+            let system_prompt = ai_postprocess::with_editing_strength(ai_postprocess::build_system_prompt(
                 &base_with_vocab,
                 &settings.ai_tone,
                 &settings.ai_format,
                 &settings.ai_custom_instructions,
-            );
+            ), &settings.ai_editing);
             let budget = ai_postprocess::budget_for_settings(settings, &replaced_stripped);
             let ai_started_at = Instant::now();
             let llm = match tokio::time::timeout(

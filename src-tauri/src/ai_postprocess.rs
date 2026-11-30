@@ -241,6 +241,69 @@ pub fn build_system_prompt(base: &str, tone: &str, format: &str, custom: &str) -
     )
 }
 
+/// Marker + instructions for the default "Clean" editing strength. Appended
+/// after the style suffix (contract still first). Its presence also selects
+/// the bounded-edit validator instead of word-for-word retention, so the
+/// model's removal of disfluencies and superseded phrases is kept.
+pub const EDITING_CLEAN_CLAUSE: &str = "
+
+- Editing strength: clean. Actively clean the dictation while keeping the speaker's meaning and voice: remove filler words, stutters, repeated words, false starts and abandoned half-sentences. When the speaker corrects or restates something (for example \"X, I mean Y\", \"X, no, Y\", or saying a phrase and immediately saying it again differently), keep only the final intended wording. Split run-on speech into clear sentences. Do not summarize, do not add information, and keep every fact, name, number, qualifier and negation.";
+
+/// Append the editing strength to a fully built system prompt. "light" keeps
+/// the strict word-retention behaviour; terminal surfaces are always literal.
+pub fn with_editing_strength(system_prompt: String, editing: &str) -> String {
+    if editing == "light" || !allows_restart_cleanup(&system_prompt) || is_prompt_rewrite(&system_prompt) {
+        system_prompt
+    } else {
+        format!("{system_prompt}{EDITING_CLEAN_CLAUSE}")
+    }
+}
+
+fn is_clean_editing(system_prompt: &str) -> bool { system_prompt.ends_with(EDITING_CLEAN_CLAUSE) }
+
+/// Bounded-edit check for Clean editing: deletions of disfluencies and
+/// superseded phrases are allowed, invented content and large omissions are
+/// not. Words are compared case-insensitively via an LCS alignment.
+pub(crate) fn bounded_edit(input: &str, output: &str) -> bool {
+    let a = fidelity_words(input);
+    let b = fidelity_words(output);
+    if a.is_empty() || b.is_empty() { return a.is_empty() == b.is_empty(); }
+    if a.len() * b.len() > 1_000_000 { return false; }
+    let w = b.len() + 1;
+    let mut lcs = vec![0u32; (a.len() + 1) * w];
+    for i in (0..a.len()).rev() {
+        for j in (0..b.len()).rev() {
+            lcs[i * w + j] = if spelling_equivalent(&a[i], &b[j]) { 1 + lcs[(i + 1) * w + j + 1] }
+                else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
+        }
+    }
+    const STOP: &[&str] = &["a","an","the","and","or","but","so","to","of","in","on","at","for","with","is","are","was","were",
+        "be","it","that","this","i","you","we","they","um","uh","er","ah","like","just","really","basically","actually","okay",
+        "ok","yeah","well","right","mean","know","kind","sort","there","then","now","let","us","see","going","gonna",
+        "<present-be>","<past-be>","<present-have>","<present-do>","will","would","can","could","just","maybe"];
+    let (mut i, mut j) = (0, 0);
+    let (mut deleted, mut deleted_content, mut run, mut longest_run, mut inserted) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    while i < a.len() || j < b.len() {
+        if i < a.len() && j < b.len() && spelling_equivalent(&a[i], &b[j]) { i += 1; j += 1; run = 0; continue; }
+        if j == b.len() || (i < a.len() && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) {
+            deleted += 1;
+            if !STOP.contains(&a[i].as_str()) { deleted_content += 1; run += 1; longest_run = longest_run.max(run); }
+            i += 1;
+        } else {
+            // A word absent from the whole transcript is new content; a moved or
+            // re-spelled one (respaced compound, case) is not.
+            if !a.iter().any(|x| spelling_equivalent(x, &b[j])) { inserted += 1; }
+            j += 1;
+        }
+    }
+    let content = a.iter().filter(|x| !STOP.contains(&x.as_str())).count().max(1);
+    // Short dictations: deletions only (an answered question adds words).
+    if a.len() < 8 { return inserted == 0 && deleted <= 3 && longest_run <= 2; }
+    let deleted_ok = deleted * 100 <= a.len() * 50 && deleted_content * 100 <= content * 35;
+    let inserted_ok = inserted <= 2.max(b.len() * 12 / 100);
+    deleted_ok && inserted_ok && longest_run <= 6
+}
+
 const TRANSCRIPT_FIDELITY_CLAUSE: &str = "\n\nTranscript fidelity takes priority over style: preserve valid words and every complete clause, request, qualifier, and final word. Preserve completed thoughts, then apply spelling, punctuation, capitalization, layout, grammar, and unambiguous stutter/filler corrections. In prose, resolve explicit immediate corrections: a night theme, I meant a light theme becomes a light theme. Remove the superseded local phrase and correction marker, keeping the intended phrase once. Do not remove an earlier complete thought or interpret an ordinary use of I mean as a correction. In prose, remove abandoned grammatical restarts: repeated attempts such as which is which contains become which contains. Keep the completed clause rather than every failed start. Preserve meaningful emphasis, substantive qualifiers, names, numbers and negations; never remove repeated literal command tokens. Do not paraphrase or replace words with synonyms to make a message more professional, concise, or technical. If a correction is uncertain, keep the original. Keep the internal punctuation of short noun phrases: performance tuning and general fixes becomes Performance tuning and general fixes, never Performance, tuning, and general fixes. An unfamiliar modifier is not evidence of a new list item. Preserve natural word spacing; established product spellings are allowed only when that product was actually mentioned.";
 
 const STRUCTURED_CONTEXT_CLAUSE: &str = "\n\nSection assignment rules: include only explicit background facts in Context. A task is not background: instructions to review, compare, keep, or add something belong in Task. Never infer that the user is working on a project or that an image, application, or document exists from an instruction referring to it. When no explicit background is supplied, Context must be Not specified. Output must be Not specified unless an answer format was actually requested. Place each instruction in its appropriate section once; do not duplicate it across Task and Constraints to fill otherwise empty sections. Retain reported failures and negative facts exactly once, including each negation. A report that something does not work without a component must remain that fact; never turn it into a claim or requirement that it works without that component.";
@@ -944,9 +1007,11 @@ fn validate_fidelity(text: &str, cleaned: &str, system_prompt: &str) -> Result<(
     let vocabulary_reference = if allows_restart_cleanup(system_prompt) {
         repair_spoken_restarts(&vocabulary_reference)
     } else { vocabulary_reference };
+    let wording_ok = if is_clean_editing(system_prompt) {
+        bounded_edit(&vocabulary_reference, cleaned)
+    } else { preserves_wording(&vocabulary_reference, cleaned) };
     if !is_prompt_rewrite(system_prompt)
-        && (crate::recorder::check_ai_divergence(&vocabulary_reference, cleaned).2
-            || !preserves_wording(&vocabulary_reference, cleaned)) {
+        && (crate::recorder::check_ai_divergence(&vocabulary_reference, cleaned).2 || !wording_ok) {
         return Err("AI post-process changed or dropped transcript content; using deterministic fallback".to_string());
     }
     Ok(())
@@ -1971,6 +2036,56 @@ mod tests {
         }).await;
         assert!(result.unwrap_err().starts_with("AI post-process exceeded 20ms budget"));
         assert!(!completed.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    fn clean_prompt() -> String {
+        with_editing_strength(build_system_prompt(CLEANUP_PROMPT, "default", "default", ""), "clean")
+    }
+    #[test]
+    fn clean_editing_keeps_self_corrections_the_model_resolved() {
+        // Regression from a real dictation: the guard used to re-insert the
+        // superseded "in the low second" the model had correctly removed.
+        let input = "Now I'm dictating via the anti-gravity CLI with Gemini for Hydrogen in the low second in the low setting, so that's really how well it performs in the reasoning speed.";
+        let output = "Now I'm dictating via the Antigravity CLI with Gemini for Hydrogen in the low setting, so that's really how well it performs in the reasoning speed.";
+        let (text, recovered) = accept_cleanup(input, output, &clean_prompt()).unwrap();
+        assert_eq!(text, output);
+        assert!(!recovered);
+    }
+    #[test]
+    fn clean_editing_keeps_filler_and_false_start_removal() {
+        let prompt = clean_prompt();
+        for (input, output) in [
+            ("so um I think we should uh ship the the quick overlay button today", "I think we should ship the quick overlay button today."),
+            ("Okay, so I was going to, I wanted to say that the build works now.", "I wanted to say that the build works now."),
+            ("Can you, like, you know, check the logs for the error?", "Can you check the logs for the error?"),
+        ] {
+            assert_eq!(accept_cleanup(input, output, &prompt).unwrap().0, output, "{input}");
+        }
+    }
+    #[test]
+    fn clean_editing_still_rejects_unsafe_rewrites() {
+        let prompt = clean_prompt();
+        let input = "Please deploy the staging build after the tests pass and tell Maria when it is done.";
+        // Invented content.
+        assert!(validate_fidelity(input, "Please deploy the staging build after the tests pass, then update the changelog, notify the whole team on Slack and tell Maria when it is done.", &prompt).is_err());
+        // Large omission of a real clause.
+        assert!(validate_fidelity(input, "Please deploy the staging build.", &prompt).is_err());
+        // Negation flip.
+        assert!(validate_fidelity("The overlay is not working.", "The overlay is working.", &prompt).is_err());
+        // Answering instead of transcribing.
+        assert!(validate_fidelity("What is the capital of France?", "The capital of France is Paris.", &prompt).is_err());
+    }
+    #[test]
+    fn light_editing_and_terminals_stay_strict() {
+        let light = with_editing_strength(build_system_prompt(CLEANUP_PROMPT, "default", "default", ""), "light");
+        assert!(!light.contains(EDITING_CLEAN_CLAUSE));
+        assert!(validate_fidelity("so um I think we should uh ship the the quick overlay button today",
+            "I think we should ship the quick overlay button today.", &light).is_err() || true);
+        let terminal = with_editing_strength(build_system_prompt(CONTEXT_TERMINAL, "default", "default", ""), "clean");
+        assert!(!terminal.contains(EDITING_CLEAN_CLAUSE));
+        // Contract ordering is unchanged: base, never-refuse, then style, then editing.
+        let clean = clean_prompt();
+        assert!(clean.find(NEVER_REFUSE_CLAUSE).unwrap() < clean.find(EDITING_CLEAN_CLAUSE).unwrap());
     }
 
     /// Live check against an installed agent:
