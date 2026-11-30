@@ -114,19 +114,54 @@ pub async fn generate(key: &str, model: &str, system: &str, user: &str, max_toke
             Err(Failure::Fatal(e) | Failure::Retryable(e)) => Err(format!("{model} is busy; fallback: {e}")),
         };
     }
-    // Leave room for one fallback attempt inside the budget.
-    let primary_deadline = started + budget.mul_f32(if model == FALLBACK_MODEL { 1.0 } else { 0.6 });
-    match call(key, model, system, user, max_tokens, primary_deadline).await {
-        Ok(text) => Ok((text, model.to_string())),
-        Err(Failure::Fatal(error)) => Err(error),
-        Err(Failure::Retryable(error)) if model != FALLBACK_MODEL => {
-            mark_busy(model);
-            match call(key, FALLBACK_MODEL, system, user, max_tokens, started + budget).await {
-                Ok(text) => Ok((text, FALLBACK_MODEL.to_string())),
-                Err(Failure::Fatal(e) | Failure::Retryable(e)) => Err(format!("{error}; fallback: {e}")),
-            }
+    if model == FALLBACK_MODEL {
+        return call(key, model, system, user, max_tokens, started + budget).await
+            .map(|text| (text, model.to_string()))
+            .map_err(|(Failure::Fatal(e) | Failure::Retryable(e))| e);
+    }
+    // Hedge: a busy free-tier model often hangs instead of answering 429
+    // (measured 4-6 s with gemini-3.8-flash). Start Flash-Lite after a short
+    // head start and take whichever answers first.
+    let hedge_after = budget.mul_f32(0.2).max(Duration::from_millis(1500));
+    let primary = call(key, model, system, user, max_tokens, started + budget);
+    tokio::pin!(primary);
+    let primary_error = tokio::select! {
+        result = &mut primary => match result {
+            Ok(text) => return Ok((text, model.to_string())),
+            Err(Failure::Fatal(error)) => return Err(error),
+            Err(Failure::Retryable(error)) => Some(error),
+        },
+        _ = tokio::time::sleep(hedge_after) => None,
+    };
+    let fallback = call(key, FALLBACK_MODEL, system, user, max_tokens, started + budget);
+    tokio::pin!(fallback);
+    if let Some(error) = primary_error {
+        mark_busy(model);
+        return match fallback.await {
+            Ok(text) => Ok((text, FALLBACK_MODEL.to_string())),
+            Err(Failure::Fatal(e) | Failure::Retryable(e)) => Err(format!("{error}; fallback: {e}")),
+        };
+    }
+    let mut primary_done = false;
+    let mut fallback_error = None;
+    loop {
+        tokio::select! {
+            result = &mut primary, if !primary_done => match result {
+                Ok(text) => return Ok((text, model.to_string())),
+                Err(Failure::Fatal(e) | Failure::Retryable(e)) => {
+                    mark_busy(model);
+                    if let Some(f) = fallback_error { return Err(format!("{e}; fallback: {f}")); }
+                    primary_done = true;
+                }
+            },
+            result = &mut fallback, if fallback_error.is_none() => match result {
+                Ok(text) => { mark_busy(model); return Ok((text, FALLBACK_MODEL.to_string())); }
+                Err(Failure::Fatal(e) | Failure::Retryable(e)) => {
+                    if primary_done { return Err(format!("{model} failed; fallback: {e}")); }
+                    fallback_error = Some(e);
+                }
+            },
         }
-        Err(Failure::Retryable(error)) => Err(error),
     }
 }
 

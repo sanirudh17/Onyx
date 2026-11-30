@@ -63,6 +63,7 @@ mod copy_tests {
     fn live_focus_probe() {
         let delay: u64 = std::env::var("ONYX_PROBE_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         std::thread::sleep(std::time::Duration::from_secs(delay));
+        if let Ok(name) = std::env::var("ONYX_FOCUS_NAME") { println!("focus: {:?}", native::focus_by_name(&name)); }
         println!("{}", native::describe_focus());
         let t = std::time::Instant::now();
         for _ in 0..20 {
@@ -124,8 +125,8 @@ mod copy_tests {
 /// Mode it permits an empty caret selection and never simulates copy.
 pub struct Observation {
     #[cfg(windows)] target: native::Target,
-    baseline: String,
-    anchor: Option<(String, String)>,
+    pub(crate) baseline: String,
+    pub(crate) anchor: Option<(String, String)>,
 }
 
 /// Value-only editors have no selection range. Bind a unique insertion against
@@ -164,6 +165,10 @@ pub fn prepare_observation_patiently(limit: std::time::Duration) -> Result<Obser
         }
     }
 }
+#[cfg(all(test, windows))]
+pub(crate) fn describe_edits_for_test() -> String { native::describe_edits() }
+#[cfg(all(test, windows))]
+pub(crate) fn focus_by_name_for_test(name: &str) -> Result<(), String> { native::focus_by_name(name) }
 /// Connect the accessibility provider without reading the editor's contents.
 pub fn warm_observer() {
     #[cfg(windows)] { native::warm_observer(); }
@@ -400,6 +405,55 @@ mod native {
             ))
         }
     }
+    fn runtime_id_of(element: &IUIAutomationElement) -> Result<Vec<i32>, String> {
+        unsafe {
+            let array = element.GetRuntimeId().map_err(err)?;
+            if array.is_null() { return Err(CHANGED.into()); }
+            let ids: Result<Vec<i32>, String> = (|| {
+                let lo = SafeArrayGetLBound(array, 1).map_err(err)?;
+                let hi = SafeArrayGetUBound(array, 1).map_err(err)?;
+                if hi < lo || hi - lo > 128 { return Err(CHANGED.into()); }
+                let mut ids = Vec::new();
+                for i in lo..=hi {
+                    let mut id = 0i32;
+                    SafeArrayGetElement(array, &i, (&mut id as *mut i32).cast()).map_err(err)?;
+                    ids.push(id);
+                }
+                Ok(ids)
+            })();
+            let _ = SafeArrayDestroy(array);
+            ids
+        }
+    }
+    /// The anchored field itself, found by runtime id inside the same
+    /// foreground window. Chat boxes move keyboard focus into an autocomplete
+    /// list right after a paste (Edge new-tab Copilot box), so "the focused
+    /// element" is no longer the editor even though the user is editing it.
+    fn find_anchored(target: &Target) -> Result<IUIAutomationElement, String> {
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.0 as usize != target.window { return Err(CHANGED.into()); }
+            let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+            if let Ok(v2) = automation.cast::<IUIAutomation2>() {
+                let _ = v2.SetConnectionTimeout(1500);
+                let _ = v2.SetTransactionTimeout(1500);
+            }
+            let root = automation.ElementFromHandle(window).map_err(err)?;
+            let edit = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).map_err(err)?;
+            let text = automation.CreatePropertyCondition(UIA_IsTextPatternAvailablePropertyId, &VARIANT::from(true)).map_err(err)?;
+            let condition = automation.CreateOrCondition(&edit, &text).map_err(err)?;
+            let all = root.FindAll(TreeScope_Descendants, &condition).map_err(err)?;
+            for i in 0..all.Length().map_err(err)?.min(400) {
+                let Ok(candidate) = all.GetElement(i) else { continue };
+                if candidate.CurrentProcessId().map_err(err)? as u32 != target.process { continue; }
+                if runtime_id_of(&candidate).is_ok_and(|id| id == target.runtime_id) {
+                    if candidate.CurrentIsPassword().map_err(err)?.as_bool() { return Err(CHANGED.into()); }
+                    return Ok(candidate);
+                }
+            }
+            Err(CHANGED.into())
+        }
+    }
     fn element_is_editable(element: &IUIAutomationElement) -> Result<bool, String> {
         unsafe {
             if !element.CurrentIsEnabled().map_err(err)?.as_bool() { return Ok(false); }
@@ -468,6 +522,50 @@ mod native {
             ))
         }
     }
+    /// Diagnostic: foreground window and every edit/text element with its runtime id.
+    #[allow(dead_code)]
+    pub(crate) fn describe_edits() -> String {
+        let Ok(_com) = Apartment::new() else { return "no COM".into() };
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut class = [0u16; 128];
+            let n = GetClassNameW(window, &mut class);
+            let mut out = format!("foreground hwnd={:?} class={}\n", window.0, String::from_utf16_lossy(&class[..n.max(0) as usize]));
+            let Ok(automation) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) else { return out };
+            if let Ok((_, _, t)) = focused() { out += &format!("focused editable: window={} rid={:?}\n", t.window, t.runtime_id); }
+            else if let Ok(f) = automation.GetFocusedElement() { out += &format!("focused (not editable): type={} name={:?} rid={:?}\n", f.CurrentControlType().map(|t| t.0).unwrap_or(-1), f.CurrentName().map(|n| n.to_string()).unwrap_or_default(), runtime_id_of(&f)); }
+            let Ok(root) = automation.ElementFromHandle(window) else { return out };
+            let edit = automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(UIA_EditControlTypeId.0)).unwrap();
+            let text = automation.CreatePropertyCondition(UIA_IsTextPatternAvailablePropertyId, &VARIANT::from(true)).unwrap();
+            let condition = automation.CreateOrCondition(&edit, &text).unwrap();
+            if let Ok(all) = root.FindAll(TreeScope_Descendants, &condition) {
+                for i in 0..all.Length().unwrap_or(0).min(30) {
+                    if let Ok(e) = all.GetElement(i) {
+                        out += &format!("  type={} name={:?} rid={:?}\n", e.CurrentControlType().map(|t| t.0).unwrap_or(-1),
+                            e.CurrentName().map(|n| n.to_string()).unwrap_or_default().chars().take(40).collect::<String>(), runtime_id_of(&e));
+                    }
+                }
+            }
+            out
+        }
+    }
+    /// Test helper: focus the foreground window's element with this name.
+    #[allow(dead_code)]
+    pub(crate) fn focus_by_name(name: &str) -> Result<(), String> {
+        let _com = Apartment::new()?;
+        unsafe {
+            let automation: IUIAutomation = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).map_err(err)?;
+            let root = automation.ElementFromHandle(GetForegroundWindow()).map_err(err)?;
+            let condition = automation.CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(windows::core::BSTR::from(name))).map_err(err)?;
+            for _ in 0..20 {
+                if let Ok(found) = root.FindFirst(TreeScope_Descendants, &condition) {
+                    return found.SetFocus().map_err(err);
+                }
+                sleep(Duration::from_millis(250));
+            }
+            Err(format!("no element named {name}"))
+        }
+    }
     /// Diagnostic: describe the focused element and its ancestors.
     #[allow(dead_code)]
     pub(crate) fn describe_focus() -> String {
@@ -520,16 +618,21 @@ mod native {
     }
     pub(super) fn observed_passage(marker: &mut super::Observation, inserted: &str) -> Result<String,String> {
         let _com=Apartment::new()?;
-        let (_,element,target)=focused()?;
-        if target.window != marker.target.window || target.process != marker.target.process
-            || target.runtime_id != marker.target.runtime_id { return Err(CHANGED.into()); }
+        let element = match focused() {
+            Ok((_,element,target)) if target.window == marker.target.window && target.process == marker.target.process
+                && target.runtime_id == marker.target.runtime_id => element,
+            _ => find_anchored(&marker.target)?,
+        };
         let document=read_document(&element)?;
-        let doc=normalized(&document);
+        // Rich editors (Lexical, ProseMirror) report an empty box as one
+        // paragraph break and drop it once text is typed: ignore trailing breaks.
+        let doc=normalized(&document).trim_end_matches('\n').to_string();
         if marker.anchor.is_none() {
             marker.anchor = super::insertion_anchor(&marker.baseline, &doc, &normalized(inserted));
         }
         let (prefix,suffix)=marker.anchor.as_ref().ok_or(CHANGED)?;
-        if !doc.starts_with(prefix.as_str()) || !doc.ends_with(suffix.as_str()) || doc.len()<prefix.len()+suffix.len() { return Err(CHANGED.into()); }
+        let suffix=suffix.trim_end_matches('\n');
+        if !doc.starts_with(prefix.as_str()) || !doc.ends_with(suffix) || doc.len()<prefix.len()+suffix.len() { return Err(CHANGED.into()); }
         let passage=&doc[prefix.len()..doc.len()-suffix.len()];
         if passage.chars().count()>6000 { return Err(CHANGED.into()); }
         Ok(passage.to_string())

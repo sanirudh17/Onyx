@@ -977,6 +977,7 @@ impl Recorder {
                 Some(task) if !task.is_finished() => {
                     let started=Instant::now();
                     while !task.is_finished() && started.elapsed()<Duration::from_millis(300) { tokio::time::sleep(Duration::from_millis(15)).await; }
+                    if !task.is_finished() { crate::debug_log::log(app_dir, "LEARNING observer unavailable: the text field was not ready in time"); }
                     task.is_finished().then_some(task)
                 }
                 other=>other,

@@ -108,78 +108,10 @@ impl Learning {
         let generation = self.generation.load(Ordering::SeqCst);
         let service = self.clone();
         std::thread::spawn(move || {
-            let started = Instant::now();
-            let duration =
-                Duration::from_secs(settings.learning_observation_seconds.clamp(10, 60) as u64);
-            let original = inserted.replace("\r\n", "\n").replace('\r', "\n");
-            // Editors normalize whitespace and smart quotes; compare loosely.
-            let same = |a: &str, b: &str| loose(a) == loose(b);
-            let mut verified = false;
-            let mut last = String::new();
-            let mut changed_at = Instant::now();
-            let mut first_poll = true;
-            let mut last_read = Instant::now();
-            // A chat box clears on Enter right after the user fixes a word.
-            // Learn from the last edited text that stayed put for a moment.
-            let settled_edit = |last: &str, changed_at: Instant, verified: bool| verified
-                && changed_at.elapsed() >= Duration::from_millis(500) && !same(last, &original);
-            let new_candidate = |edited: &str| crate::vocabulary::corrections(
-                &original, edited, settings.learning_max_phrase_chars as usize, &known,
-            ).into_iter().find(|c| !known.iter().any(|e| {
-                e.canonical_term.eq_ignore_ascii_case(&c.correct)
-                    && e.aliases.iter().any(|a| a.eq_ignore_ascii_case(&c.wrong))
-            }));
-            let mut found = None;
-            while started.elapsed() < duration {
-                if !first_poll {
-                    std::thread::sleep(Duration::from_millis(500));
-                }
-                first_poll = false;
-                if !service.enabled.load(Ordering::SeqCst)
-                    || service.generation.load(Ordering::SeqCst) != generation
-                {
-                    return;
-                }
-                let passage = match crate::selection::observed_passage(&mut marker, &original) {
-                    Ok(p) => { last_read = Instant::now(); p },
-                    // Selection menus and browser rerendering can interrupt one
-                    // poll. No foreign field is read; retry this same anchored
-                    // target briefly instead of abandoning the whole session.
-                    Err(_) if last_read.elapsed() < Duration::from_secs(4) && !settled_edit(&last, changed_at, verified) => continue,
-                    Err(_) => {
-                        if settled_edit(&last, changed_at, verified) { found = new_candidate(&last); break; }
-                        return;
-                    }
-                };
-                // Never infer corrections unless we first verified the actual
-                // insertion into this anchored field (UIPI may block paste).
-                if !verified {
-                    if same(&passage, &original) {
-                        verified = true;
-                        last = passage;
-                    } else if started.elapsed() > Duration::from_secs(2) {
-                        return;
-                    }
-                    continue;
-                }
-                if passage != last {
-                    // Field emptied (message sent) after a settled edit.
-                    if passage.trim().is_empty() && settled_edit(&last, changed_at, verified) {
-                        found = new_candidate(&last); break;
-                    }
-                    last = passage;
-                    changed_at = Instant::now();
-                    continue;
-                }
-                if changed_at.elapsed() < Duration::from_millis(1200) || same(&last, &original) {
-                    continue;
-                }
-                // Settled edit without a new term (e.g. punctuation): keep watching.
-                if let Some(candidate) = new_candidate(&last) { found = Some(candidate); break; }
-            }
-            if found.is_none() && started.elapsed() >= duration && settled_edit(&last, changed_at, verified) {
-                found = new_candidate(&last);
-            }
+            let alive = || service.enabled.load(Ordering::SeqCst)
+                && service.generation.load(Ordering::SeqCst) == generation;
+            let (found, reason) = watch(&mut marker, &inserted, &settings, &known, &alive);
+            println!("[Onyx] LEARNING {}", if found.is_some() { "suggestion ready" } else { reason });
             {
                 if let Some(candidate) = found {
                     let mut slot = service.pending.lock().unwrap();
@@ -229,6 +161,82 @@ impl Learning {
         });
     }
 }
+/// Watch the anchored field for a correction of the pasted text. Returns the
+/// first learnable candidate, or why observation stopped (logged; no user text).
+pub(crate) fn watch(
+    marker: &mut crate::selection::Observation,
+    inserted: &str,
+    settings: &Settings,
+    known: &[Entry],
+    alive: &dyn Fn() -> bool,
+) -> (Option<Candidate>, &'static str) {
+    let started = Instant::now();
+    let duration = Duration::from_secs(settings.learning_observation_seconds.clamp(10, 60) as u64);
+    let original = inserted.replace("\r\n", "\n").replace('\r', "\n");
+    // Editors normalize whitespace and smart quotes; compare loosely.
+    let same = |a: &str, b: &str| loose(a) == loose(b);
+    let mut verified = false;
+    let mut last = String::new();
+    let mut changed_at = Instant::now();
+    let mut first_poll = true;
+    let mut last_read = Instant::now();
+    // A chat box clears on Enter right after the user fixes a word.
+    // Learn from the last edited text that stayed put for a moment.
+    let settled_edit = |last: &str, changed_at: Instant, verified: bool| verified
+        && changed_at.elapsed() >= Duration::from_millis(500) && !same(last, &original);
+    let new_candidate = |edited: &str| crate::vocabulary::corrections(
+        &original, edited, settings.learning_max_phrase_chars as usize, known,
+    ).into_iter().find(|c| !known.iter().any(|e| {
+        e.canonical_term.eq_ignore_ascii_case(&c.correct)
+            && e.aliases.iter().any(|a| a.eq_ignore_ascii_case(&c.wrong))
+    }));
+    while started.elapsed() < duration {
+        if !first_poll { std::thread::sleep(Duration::from_millis(300)); }
+        first_poll = false;
+        if !alive() { return (None, "stopped: a new dictation started"); }
+        let passage = match crate::selection::observed_passage(marker, &original) {
+            Ok(p) => { last_read = Instant::now(); p }
+            // Selection menus and browser rerendering can interrupt one
+            // poll. No foreign field is read; retry this same anchored
+            // target briefly instead of abandoning the whole session.
+            Err(_) if last_read.elapsed() < Duration::from_secs(4) && !settled_edit(&last, changed_at, verified) => continue,
+            Err(_) => {
+                if settled_edit(&last, changed_at, verified) {
+                    return match new_candidate(&last) { Some(c) => (Some(c), ""), None => (None, "field closed; edit had no new term") };
+                }
+                return (None, if verified { "field changed or lost focus before an edit" } else { "could not read the field after pasting" });
+            }
+        };
+        // Never infer corrections unless we first verified the actual
+        // insertion into this anchored field (UIPI may block paste).
+        if !verified {
+            if same(&passage, &original) {
+                verified = true;
+                last = passage;
+            } else if started.elapsed() > Duration::from_secs(3) {
+                return (None, "pasted text was not found in the field");
+            }
+            continue;
+        }
+        if passage != last {
+            // Field emptied (message sent) after a settled edit.
+            if passage.trim().is_empty() && settled_edit(&last, changed_at, verified) {
+                return match new_candidate(&last) { Some(c) => (Some(c), ""), None => (None, "message sent; edit had no new term") };
+            }
+            last = passage;
+            changed_at = Instant::now();
+            continue;
+        }
+        if changed_at.elapsed() < Duration::from_millis(1200) || same(&last, &original) { continue; }
+        // Settled edit without a new term (e.g. punctuation): keep watching.
+        if let Some(candidate) = new_candidate(&last) { return (Some(candidate), ""); }
+    }
+    if settled_edit(&last, changed_at, verified) {
+        if let Some(c) = new_candidate(&last) { return (Some(c), ""); }
+    }
+    (None, if verified { "no correction made in time" } else { "pasted text was not found in the field" })
+}
+
 /// Whitespace- and quote-insensitive form used to verify the pasted passage.
 fn loose(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -286,6 +294,67 @@ fn suggestion_position(x: i32, y: i32, width: u32, height: u32, scale: f64) -> (
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Focus a text field, then run:
+    /// cargo test --lib live_learning_harness -- --ignored --nocapture
+    /// Pastes a dictation, types a correction like a user, reports the outcome.
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn live_learning_harness() {
+        use windows::Win32::UI::Input::KeyboardAndMouse::*;
+        fn send(inputs: &[INPUT]) { unsafe { SendInput(inputs, std::mem::size_of::<INPUT>() as i32); } }
+        fn vk(key: VIRTUAL_KEY) -> [INPUT; 2] {
+            let mk = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT {
+                wVk: key, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
+            [mk(false), mk(true)]
+        }
+        fn typed(text: &str) {
+            for unit in text.encode_utf16() {
+                let mk = |up: bool| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT {
+                    wScan: unit, dwFlags: KEYEVENTF_UNICODE | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, ..Default::default() } } };
+                send(&[mk(false), mk(true)]);
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        let delay: u64 = std::env::var("ONYX_PROBE_DELAY").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        std::thread::sleep(Duration::from_secs(delay));
+        if let Ok(name) = std::env::var("ONYX_FOCUS_NAME") {
+            println!("focus: {:?}", crate::selection::focus_by_name_for_test(&name));
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let original = "Hello, my name is Anirud.";
+        let t = Instant::now();
+        let mut marker = match crate::selection::prepare_observation_patiently(Duration::from_secs(3)) {
+            Ok(m) => m,
+            Err(e) => { println!("ANCHOR FAILED after {}ms: {e}", t.elapsed().as_millis()); return; }
+        };
+        println!("anchor ok in {}ms (baseline {} chars, anchor known: {})", t.elapsed().as_millis(), marker.baseline.chars().count(), marker.anchor.is_some());
+        // Never type into a window the user switched to.
+        let target = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize };
+        let still_target = move || unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as usize } == target;
+        println!("BEFORE PASTE\n{}", crate::selection::describe_edits_for_test());
+        if !still_target() { println!("ABORT: foreground changed before paste"); return; }
+        crate::paste::paste_text(original).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        println!("AFTER PASTE\n{}", crate::selection::describe_edits_for_test());
+        let editor = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(800));
+            for _ in 0..7 {
+                if !still_target() { println!("ABORT: foreground changed while editing"); return; }
+                send(&vk(VK_BACK)); std::thread::sleep(Duration::from_millis(30));
+            }
+            for c in "Aniruddh.".chars() {
+                if !still_target() { println!("ABORT: foreground changed while editing"); return; }
+                typed(&c.to_string());
+            }
+        });
+        let settings = Settings { learning_observation_seconds: 10, ..Settings::default() };
+        let t = Instant::now();
+        let (found, reason) = watch(&mut marker, original, &settings, &[], &|| true);
+        editor.join().unwrap();
+        println!("RESULT after {}ms: {:?} {reason}", t.elapsed().as_millis(), found.map(|c| (c.wrong, c.correct)));
+        println!("final passage: {:?}", crate::selection::observed_passage(&mut marker, original));
+    }
     #[test]
     fn suggestion_centers_at_pill_band_across_monitor_scales() {
         assert_eq!(suggestion_position(0, 0, 1920, 1080, 1.0), (790.0, 920.0));
