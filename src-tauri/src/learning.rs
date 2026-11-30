@@ -112,6 +112,8 @@ impl Learning {
             let duration =
                 Duration::from_secs(settings.learning_observation_seconds.clamp(10, 60) as u64);
             let original = inserted.replace("\r\n", "\n").replace('\r', "\n");
+            // Editors normalize whitespace and smart quotes; compare loosely.
+            let same = |a: &str, b: &str| loose(a) == loose(b);
             let mut verified = false;
             let mut last = String::new();
             let mut changed_at = Instant::now();
@@ -138,7 +140,7 @@ impl Learning {
                 // Never infer corrections unless we first verified the actual
                 // insertion into this anchored field (UIPI may block paste).
                 if !verified {
-                    if passage == original {
+                    if same(&passage, &original) {
                         verified = true;
                         last = passage;
                     } else if started.elapsed() > Duration::from_secs(2) {
@@ -151,7 +153,7 @@ impl Learning {
                     changed_at = Instant::now();
                     continue;
                 }
-                if changed_at.elapsed() < Duration::from_millis(1500) || last == original {
+                if changed_at.elapsed() < Duration::from_millis(1200) || same(&last, &original) {
                     continue;
                 }
                 let candidates = crate::vocabulary::corrections(
@@ -213,6 +215,12 @@ impl Learning {
         });
     }
 }
+/// Whitespace- and quote-insensitive form used to verify the pasted passage.
+fn loose(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+        .replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201c}', '\u{201d}'], "\"")
+}
+
 fn show_window(app: &AppHandle, theme: &str) -> Result<(), String> {
     // Created only when there is a confirmed local observation to review. No
     // activation: showing the suggestion must not steal the editor's focus.
@@ -221,7 +229,7 @@ fn show_window(app: &AppHandle, theme: &str) -> Result<(), String> {
     } else {
         WebviewWindowBuilder::new(app, "learning", WebviewUrl::App("src/learning.html".into()))
             .title("Learn a word")
-            .inner_size(440.0, 70.0)
+            .inner_size(POPUP_WIDTH, POPUP_HEIGHT)
             .resizable(false)
             .decorations(false)
             .transparent(true)
@@ -251,10 +259,14 @@ fn show_window(app: &AppHandle, theme: &str) -> Result<(), String> {
     }
     w.show().map_err(|e| e.to_string())
 }
+/// Compact single-line pill (was 440x70).
+const POPUP_WIDTH: f64 = 340.0;
+const POPUP_HEIGHT: f64 = 46.0;
+
 fn suggestion_position(x: i32, y: i32, width: u32, height: u32, scale: f64) -> (f64, f64) {
     // Same bottom-center band as the dictation pill, including monitor origin
     // and DPI so secondary screens do not shift it onto the primary display.
-    (x as f64 / scale + (width as f64 / scale - 440.0) / 2.0,
+    (x as f64 / scale + (width as f64 / scale - POPUP_WIDTH) / 2.0,
      y as f64 / scale + height as f64 / scale - 160.0)
 }
 #[cfg(test)]
@@ -264,7 +276,7 @@ mod tests {
     fn suggestion_centers_at_pill_band_across_monitor_scales() {
         assert_eq!(suggestion_position(0, 0, 1920, 1080, 1.0), (740.0, 920.0));
         assert_eq!(suggestion_position(-1920, 0, 1920, 1080, 1.25), (-988.0, 704.0));
-        assert_eq!(suggestion_position(2560, 1440, 2560, 1440, 2.0), (1700.0, 1280.0));
+        assert_eq!(suggestion_position(2560, 1440, 2560, 1440, 2.0), (1750.0, 1280.0));
     }
     #[test]
     fn confirmation_is_explicit_and_single_use() {

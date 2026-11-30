@@ -368,7 +368,8 @@ fn candidate(wrong: String, correct: String, max: usize, known: &[Entry]) -> Opt
         || correct.chars().count() < 3
         || old.is_empty()
         || new.is_empty()
-        || correct.chars().any(char::is_numeric)
+        // Digits are fine inside a name (Qwen3, GPT-5), never as the whole term.
+        || correct.chars().filter(|c| c.is_alphabetic()).count() < 2
     {
         return None;
     }
@@ -382,7 +383,11 @@ fn candidate(wrong: String, correct: String, max: usize, known: &[Entry]) -> Opt
         .iter()
         .any(|e| e.enabled && e.canonical_term.eq_ignore_ascii_case(&correct));
     let upper = correct.chars().any(char::is_uppercase);
-    if !known_term && !upper && !correct.contains(['_', '+', '#']) {
+    // A lowercase term is learnable when it is not an ordinary word (pnpm,
+    // kubectl, supabase): a correction to a dictionary word is just an edit.
+    let technical = correct.split_whitespace().any(|w| w.chars().count() >= 3
+        && !crate::vocab_correct::is_common_word(&w.to_lowercase()) && !is_common(w));
+    if !known_term && !upper && !technical && !correct.contains(['_', '+', '#']) {
         return None;
     }
     // One deleted interior letter in an already capitalized name often means
@@ -464,6 +469,21 @@ pub fn corrections(before: &str, after: &str, max: usize, known: &[Entry]) -> Ve
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn learns_lowercase_technical_terms_and_alphanumeric_names() {
+        let found = corrections("run pee npm install now", "run pnpm install now", 32, &[]);
+        assert!(found.iter().any(|c| c.correct == "pnpm"), "{found:?}");
+        let found = corrections("deploy with cube control today", "deploy with kubectl today", 32, &[]);
+        assert!(found.iter().any(|c| c.correct == "kubectl"), "{found:?}");
+        let found = corrections("switch to quen 3 now", "switch to Qwen3 now", 32, &[]);
+        assert!(found.iter().any(|c| c.correct == "Qwen3"), "{found:?}");
+    }
+    #[test]
+    fn ordinary_word_edits_are_not_learned() {
+        assert!(corrections("put it over there please", "put it over their please", 32, &[]).is_empty());
+        assert!(corrections("the build is fast", "the build is quick", 32, &[]).is_empty());
+        assert!(corrections("version for please", "version 4 please", 32, &[]).is_empty());
+    }
     #[test]
     fn transcript_matching_does_not_require_stored_aliases_or_replace_text() {
         let source = "Open ins forge and ask the pie agent to check the herder agent handoff. Please create notes for my cat paper.";

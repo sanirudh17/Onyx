@@ -56,6 +56,9 @@ pub struct Recorder {
     unified_session: Arc<Mutex<Option<crate::gguf_stream::Live>>>,
     // Chunk decoding during capture for batch-only GGUF models (Cohere, Parakeet TDT GGUF)
     gguf_buffered: Arc<Mutex<Option<crate::gguf_asr::BufferedLive>>>,
+    // Before-paste field snapshot for learning, taken when recording starts so
+    // it is always ready by paste time (fast dictations used to skip learning).
+    early_observation: Arc<Mutex<Option<std::thread::JoinHandle<Result<crate::selection::Observation, String>>>>>,
     review_saves: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     write_session: Arc<Mutex<Option<crate::write_mode::Session>>>,
     write_cancel: Arc<Mutex<Option<crate::write_mode::Cancellation>>>,
@@ -85,6 +88,7 @@ impl Recorder {
             parakeet_session: Arc::new(Mutex::new(None)),
             unified_session: Arc::new(Mutex::new(None)),
             gguf_buffered: Arc::new(Mutex::new(None)),
+            early_observation: Arc::new(Mutex::new(None)),
             review_saves: Arc::new(Mutex::new(Vec::new())),
             write_session: Arc::new(Mutex::new(None)),
             write_cancel: Arc::new(Mutex::new(None)),
@@ -213,7 +217,8 @@ impl Recorder {
         // Warm Chromium's accessibility provider while the user speaks. The
         // actual before-paste anchor is still acquired afresh below.
         if self.learning.is_enabled() && !self.is_write_active() {
-            std::thread::spawn(crate::selection::warm_observer);
+            *self.early_observation.lock().unwrap() = std::thread::Builder::new().name("typr-learning-anchor".into())
+                .spawn(|| { crate::selection::warm_observer(); crate::selection::prepare_observation() }).ok();
         }
         // 1. Transition state to Recording while holding the state lock briefly
         self.learning.cancel(app);
@@ -371,8 +376,13 @@ impl Recorder {
 
         // Prepare observation while recognition/cleanup run. Accessibility
         // providers must never add a visible delay after the pill completes.
+        let early = self.early_observation.lock().unwrap().take();
         let observation = if settings.learn_from_corrections && write_session.is_none() {
-            Some(tokio::task::spawn_blocking(crate::selection::prepare_observation))
+            Some(match early {
+                Some(handle) => tokio::task::spawn_blocking(move || handle.join()
+                    .unwrap_or_else(|_| Err("Learning observer panicked".into()))),
+                None => tokio::task::spawn_blocking(crate::selection::prepare_observation),
+            })
         } else { None };
 
         // Delimit this capture for stage logs and asynchronous comparison output.
@@ -956,7 +966,17 @@ impl Recorder {
         // Auto-paste and record history
         if !final_text.is_empty() {
             self.learning.cancel(app);
-            let marker=match observation.take().filter(|task|task.is_finished()) {
+            // Give a still-running probe a brief moment instead of silently
+            // skipping learning; it normally finished during recording.
+            let pending=match observation.take() {
+                Some(task) if !task.is_finished() => {
+                    let started=Instant::now();
+                    while !task.is_finished() && started.elapsed()<Duration::from_millis(300) { tokio::time::sleep(Duration::from_millis(15)).await; }
+                    task.is_finished().then_some(task)
+                }
+                other=>other,
+            };
+            let marker=match pending {
                 Some(task)=>match task.await {
                     Ok(Ok(marker))=>Some(marker),
                     Ok(Err(error))=>{crate::debug_log::log(app_dir,&format!("LEARNING observer unavailable: {error}"));None},

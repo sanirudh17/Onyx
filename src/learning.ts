@@ -11,7 +11,7 @@ scheme.addEventListener("change", applyTheme); applyTheme();
 function render(s: Suggestion | null) {
   pending = s; accept.disabled = !s; dismiss.disabled = !s;
   const pair=document.getElementById("learning-pair")!;
-  pair.textContent = s ? `Add ‘${s.candidate.correct}’ to dictionary?` : "";
+  pair.textContent = s ? `Add “${s.candidate.correct}” to dictionary?` : "";
   pair.title=pair.textContent;
   document.getElementById("learning-error")!.textContent = ""; tick();
 }

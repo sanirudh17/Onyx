@@ -2654,14 +2654,15 @@ html[data-theme="light"] #section-dictionary .dict-btn-delete:hover { color:#fff
 .learning-options { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; width:100%; }
 #section-dictionary button:focus-visible, #section-dictionary summary:focus-visible, .learning-toast button:focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 html:has(.learning-window), .learning-window { overflow:hidden; background:transparent; }
-.learning-toast { position:relative; padding:10px 14px 16px; display:flex; align-items:center; gap:10px; height:100vh; background:var(--surface); border:1px solid var(--border); border-radius:12px; }
+.learning-toast { position:relative; padding:0 6px 0 14px; display:flex; align-items:center; gap:6px; height:100vh; background:var(--surface); border:1px solid var(--border); border-radius:23px; overflow:hidden; }
 .learning-copy { flex:1; min-width:0; }
-#learning-pair { color:var(--text); font-size:13px; line-height:1.45; overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-#learning-error { font-size:11px; line-height:1.3; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#learning-pair { margin:0; color:var(--text); font-size:12.5px; line-height:1.3; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#learning-error { margin:0; font-size:11px; line-height:1.3; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#learning-error:empty { display:none; }
 .learning-copy:has(#learning-error:not(:empty)) #learning-pair { -webkit-line-clamp:1; }
-#learning-progress { position:absolute; bottom:6px; left:14px; right:14px; height:2px; background:var(--border); border-radius:2px; overflow:hidden; }
+#learning-progress { position:absolute; bottom:0; left:0; right:0; height:2px; background:transparent; overflow:hidden; }
 #learning-progress span { display:block; width:100%; height:100%; background:var(--accent); transform:scaleX(0); transform-origin:left; transition:transform 50ms linear; }
-.learning-toast button { min-height:34px; min-width:44px; padding:6px 12px; flex-shrink:0; }
+.learning-toast button { min-height:32px; min-width:40px; padding:4px 11px; font-size:12px; border-radius:16px; flex-shrink:0; }
 @media (max-width:850px) { .dictionary-entry { gap:10px; } .dictionary-entry-actions { gap:6px; } .dictionary-entry-actions .btn-secondary { padding:5px 8px; } .dictionary-form, .dictionary-extra-fields { grid-template-columns:minmax(0,1fr); } .learning-options { grid-template-columns:minmax(0,1fr); gap:16px; } }
 @media (hover:none) { .dictionary-entry-actions { opacity:1; pointer-events:auto; } }
 @media (prefers-reduced-motion:reduce) { #learning-progress span, .dictionary-entry-actions, .dictionary-details > summary::before, .dictionary-entry-details > summary::before { transition:none; } }
