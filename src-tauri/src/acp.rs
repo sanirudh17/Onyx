@@ -44,7 +44,7 @@ pub const AGENTS: &[AgentSpec] = &[
         install_hint: "Install Claude Code and sign in by running `claude` once." },
     AgentSpec { id: "codex", label: "Codex", detect: "codex",
         launch: &[Launch { program: "codex-acp", args: &[] },
-                  Launch { program: "npx", args: &["-y", "@zed-industries/codex-acp"] }],
+                  Launch { program: "npx", args: &["-y", "@agentclientprotocol/codex-acp"] }],
         install_hint: "Install Codex (`npm i -g @openai/codex`) and sign in by running `codex` once." },
     AgentSpec { id: "opencode", label: "OpenCode", detect: "opencode",
         launch: &[Launch { program: "opencode", args: &["acp"] }],
@@ -429,8 +429,17 @@ impl Target {
 
 /// Start the agent and prepare a configured session in the background.
 pub fn prewarm(settings: &crate::settings::Settings) {
-    if !settings.ai_enabled || settings.ai_provider != "acp" { return; }
-    let target = Target::from_settings(settings);
+    if !settings.ai_enabled { return; }
+    let prompt = settings.for_prompt_mode();
+    let prompt_used = settings.ai_profile == "prompt" || settings.secondary_profile == "prompt";
+    if prompt_used && prompt.ai_provider == "acp" && settings.prompt_model_mode == "custom" {
+        prewarm_target(Target::from_settings(&prompt));
+    }
+    if settings.ai_profile != "prompt" && settings.ai_provider == "acp" { prewarm_target(Target::from_settings(settings)); }
+    else if settings.ai_profile == "prompt" && prompt.ai_provider == "acp" && settings.prompt_model_mode != "custom" { prewarm_target(Target::from_settings(settings)); }
+}
+
+fn prewarm_target(target: Target) {
     tauri::async_runtime::spawn(async move {
         if let Ok(agent) = agent(&target.agent).await {
             if let Err(error) = ensure_prepared(&agent, &target.model, &target.effort).await {

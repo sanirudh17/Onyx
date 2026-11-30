@@ -96,7 +96,15 @@ pub struct Settings {
     /// AI cleanup strength: "clean" (removes filler, false starts and
     /// self-corrections) or "light" (punctuation/spelling only).
     #[serde(rename="aiEditing",default="default_ai_editing")] pub ai_editing: String,
+    /// Prompt Mode can use its own provider/model ("custom") or the cleanup one ("same").
+    #[serde(rename="promptModelMode",default="default_prompt_model_mode")] pub prompt_model_mode: String,
+    #[serde(rename="promptProvider",default="default_ai_provider")] pub prompt_provider: String,
+    #[serde(rename="promptAiModel",default)] pub prompt_ai_model: String,
+    #[serde(rename="promptAcpAgent",default="default_acp_agent")] pub prompt_acp_agent: String,
+    #[serde(rename="promptAcpModel",default)] pub prompt_acp_model: String,
+    #[serde(rename="promptAcpEffort",default="default_acp_effort")] pub prompt_acp_effort: String,
 }
+fn default_prompt_model_mode()->String {"same".into()}
 fn default_ai_editing()->String {"clean".into()}
 fn default_ai_provider()->String {"groq".into()}
 fn default_acp_agent()->String {"claude".into()}
@@ -197,6 +205,12 @@ impl Default for Settings {
             acp_effort: default_acp_effort(),
             acp_favorites: Vec::new(),
             ai_editing: default_ai_editing(),
+            prompt_model_mode: default_prompt_model_mode(),
+            prompt_provider: default_ai_provider(),
+            prompt_ai_model: String::new(),
+            prompt_acp_agent: default_acp_agent(),
+            prompt_acp_model: String::new(),
+            prompt_acp_effort: default_acp_effort(),
         }
     }
 }
@@ -205,6 +219,20 @@ impl Settings {
     pub fn uses_cloud_during_dictation(&self) -> bool { self.engine == "cloud" || self.ai_enabled }
     pub fn config_path(app_dir: &PathBuf) -> PathBuf {
         app_dir.join("config.json")
+    }
+
+    /// The settings a Prompt Mode dictation runs with: its own provider and
+    /// model when configured, otherwise identical to cleanup.
+    pub fn for_prompt_mode(&self) -> Self {
+        let mut prompt = self.clone();
+        if self.prompt_model_mode == "custom" {
+            prompt.ai_provider = self.prompt_provider.clone();
+            if !self.prompt_ai_model.trim().is_empty() { prompt.ai_model = self.prompt_ai_model.clone(); }
+            prompt.acp_agent = self.prompt_acp_agent.clone();
+            prompt.acp_model = self.prompt_acp_model.clone();
+            prompt.acp_effort = self.prompt_acp_effort.clone();
+        }
+        prompt
     }
 
     pub fn load(app_dir: &PathBuf) -> Self {

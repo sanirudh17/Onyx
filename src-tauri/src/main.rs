@@ -509,7 +509,13 @@ async fn save_settings(
     *app.state::<typr_lib::settings::RuntimeSettings>().acceleration.lock().unwrap() = settings.whisper_acceleration.clone();
     *state.settings.lock().unwrap() = settings.clone();
     // Agent cleanup: stop agents no longer selected, warm the chosen one.
-    if settings.ai_provider != "acp" || old_settings.acp_agent != settings.acp_agent {
+    let agents_in_use = |s: &Settings| {
+        let mut used = Vec::new();
+        if s.ai_enabled && s.ai_provider == "acp" { used.push(s.acp_agent.clone()); }
+        if s.ai_enabled && s.prompt_model_mode == "custom" && s.prompt_provider == "acp" { used.push(s.prompt_acp_agent.clone()); }
+        used.sort(); used.dedup(); used
+    };
+    if agents_in_use(&old_settings) != agents_in_use(&settings) {
         typr_lib::acp::shutdown();
     }
     typr_lib::acp::prewarm(&settings);

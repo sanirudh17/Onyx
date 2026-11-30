@@ -424,7 +424,9 @@ pub(crate) fn recognize_chunk_tolerant(
     if crate::speech_detection::confidently_silent_chunk(samples, 16_000) { return Ok(ChunkText::Silent); }
     let text = run(samples)?;
     if !text.trim().is_empty() { return Ok(ChunkText::Text(text.trim().to_string())); }
-    if !might_contain_speech(samples) { return Ok(ChunkText::Silent); }
+    // A near-silent tap (no frame above speech level) is silence, not a
+    // failed recognition to keep for retry.
+    if !might_contain_speech(samples) || crate::audio::is_silent_capture(samples, 16_000, 1.0) { return Ok(ChunkText::Silent); }
     // 1. Fresh leading/trailing context: encoders often drop a clipped word
     //    at a hard boundary and return nothing for an otherwise short chunk.
     let mut padded = vec![0.0; 8_000];
@@ -688,6 +690,12 @@ mod tests {
         println!("buffered: completed_chunks={} release_tail_ms={}\n  {}", buffered.completed_chunks, buffered.tail_ms, buffered.text);
         println!("batch: {}ms\n  {}", started.elapsed().as_millis(), batch);
         assert!(!buffered.text.trim().is_empty());
+    }
+    #[test]
+    fn near_silent_tap_is_silence_not_a_saved_failure() {
+        // Regression: a 2.3 s tap at p95 0.0029 was kept as "could not recognize".
+        let quiet: Vec<f32> = (0..36_000).map(|i| (i as f32 * 0.05).sin() * 0.002).collect();
+        assert_eq!(recognize_chunk_tolerant(&quiet, |_| Ok(String::new()), |_| true).unwrap(), ChunkText::Silent);
     }
     #[test]
     fn vad_confirmed_noise_is_silence_not_failure() {

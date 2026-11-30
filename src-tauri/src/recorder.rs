@@ -626,6 +626,8 @@ impl Recorder {
     ) -> Result<String, String> {
         let Finalization { raw_text, duration_secs, capture_id, transcription_started_at,
             session_context, write_session, mut observation, settings, deliver } = job;
+        // Prompt Mode may run on its own provider/model.
+        let settings = if settings.ai_profile == "prompt" { settings.for_prompt_mode() } else { settings };
         let settings = &settings;
         // Punctuation/noise fragments are discarded, but an actual recognized
         // letter is meaningful even after a pause. Audio already passed the
@@ -963,12 +965,15 @@ impl Recorder {
                 notify_user(app,"The transcript is available in History, but could not be saved to disk.");
             }
             let _ = app.emit("history-updated", ());
+            // Hide the pill as the text lands, not after: the overlay update is
+            // queued through the webview, so issuing it after the paste left the
+            // spinner visible for a moment after the text had appeared.
+            update_overlay(app, &RecordingState::Ready, false);
             if deliver { if let Err(e) = paste_text(&final_text) {
                 notify_user(app,"Could not paste into this app. Your transcript is available in History.");
                 self.reset_ready(app);
                 return Err(e);
             }}
-            update_overlay(app, &RecordingState::Ready, false);
             let known={
                 let mut dict=dictionary.lock().unwrap();
                 let _=dict.record_hits(&final_text,app_dir);

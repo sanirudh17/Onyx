@@ -50,6 +50,13 @@ interface Settings {
   acpModel: string;
   acpEffort: string;
   acpFavorites: string[];
+  aiEditing: string;
+  promptModelMode: string;
+  promptProvider: string;
+  promptAiModel: string;
+  promptAcpAgent: string;
+  promptAcpModel: string;
+  promptAcpEffort: string;
 }
 
 interface AppRule {
@@ -560,6 +567,8 @@ async function loadSettings() {
   currentSettings.acpFavorites ||= [];
   setAiProvider(currentSettings.aiProvider || "groq");
   acpPicker.refresh();
+  setAiEditing(currentSettings.aiEditing || "clean");
+  renderPromptModel();
   setAiModel(currentSettings.aiModel || AI_MODEL_DEFAULT);
   renderWriteMode();
   setAiProfile(currentSettings.aiProfile || "cleanup");
@@ -920,11 +929,12 @@ function setAiCatalogStatus(message: string, epoch = aiCatalogStatusEpoch): void
 function renderAiModelChoices(): void {
   const ids = (aiCatalog?.models.map(model => model.id) ?? STARTER_AI_MODELS).filter(validAiModelId);
   // Preserve saved IDs during offline, failed and in-progress discovery.
-  for (const selected of [currentSettings.aiModel, currentSettings.writeModel]) {
+  for (const selected of [currentSettings.aiModel, currentSettings.writeModel, currentSettings.promptAiModel]) {
     if (selected && !ids.includes(selected)) ids.unshift(selected);
   }
-  for (const id of ["ai-model-select", "write-model-select"]) {
-    const selected = (id === "write-model-select" ? currentSettings.writeModel : currentSettings.aiModel) || currentSettings.aiModel || AI_MODEL_DEFAULT;
+  for (const id of ["ai-model-select", "write-model-select", "prompt-model-select"]) {
+    const selected = (id === "write-model-select" ? currentSettings.writeModel
+      : id === "prompt-model-select" ? currentSettings.promptAiModel : currentSettings.aiModel) || currentSettings.aiModel || AI_MODEL_DEFAULT;
     const select = document.getElementById(id) as HTMLSelectElement;
     select.replaceChildren(...ids.map(model => {
       const option = document.createElement("option");
@@ -1296,6 +1306,38 @@ function setAiProvider(provider: string) {
   document.getElementById("ai-model-settings")!.classList.toggle("hidden", acp);
   updateAiKeyWarning();
 }
+// Editing strength and Prompt Mode's own model.
+function setAiEditing(editing: string) {
+  currentSettings.aiEditing = editing === "light" ? "light" : "clean";
+  document.getElementById("ai-editing-clean")!.classList.toggle("active", currentSettings.aiEditing === "clean");
+  document.getElementById("ai-editing-light")!.classList.toggle("active", currentSettings.aiEditing === "light");
+}
+document.getElementById("ai-editing-clean")!.addEventListener("click", () => { setAiEditing("clean"); saveSettings(); });
+document.getElementById("ai-editing-light")!.addEventListener("click", () => { setAiEditing("light"); saveSettings(); });
+const promptPicker = initAcpPicker(() => currentSettings, () => saveSettings(), {
+  prefix: "prompt-acp",
+  keys: { aiProvider: "promptProvider", acpAgent: "promptAcpAgent", acpModel: "promptAcpModel", acpEffort: "promptAcpEffort" },
+});
+function renderPromptModel() {
+  const custom = currentSettings.promptModelMode === "custom";
+  const acp = currentSettings.promptProvider === "acp";
+  document.getElementById("prompt-model-same")!.classList.toggle("active", !custom);
+  document.getElementById("prompt-model-custom")!.classList.toggle("active", custom);
+  document.getElementById("prompt-provider-groq")!.classList.toggle("active", !acp);
+  document.getElementById("prompt-provider-acp")!.classList.toggle("active", acp);
+  document.getElementById("prompt-provider-row")!.classList.toggle("hidden", !custom);
+  document.getElementById("prompt-groq-row")!.classList.toggle("hidden", !custom || acp);
+  document.getElementById("prompt-acp-row")!.classList.toggle("hidden", !custom || !acp);
+  if (custom && acp) promptPicker.refresh();
+}
+const setPromptField = (apply: () => void) => () => { apply(); renderPromptModel(); saveSettings(); };
+document.getElementById("prompt-model-same")!.addEventListener("click", setPromptField(() => { currentSettings.promptModelMode = "same"; }));
+document.getElementById("prompt-model-custom")!.addEventListener("click", setPromptField(() => { currentSettings.promptModelMode = "custom"; }));
+document.getElementById("prompt-provider-groq")!.addEventListener("click", setPromptField(() => { currentSettings.promptProvider = "groq"; }));
+document.getElementById("prompt-provider-acp")!.addEventListener("click", setPromptField(() => { currentSettings.promptProvider = "acp"; }));
+const promptModelSelect = document.getElementById("prompt-model-select") as HTMLSelectElement;
+promptModelSelect.addEventListener("change", () => { currentSettings.promptAiModel = promptModelSelect.value; saveSettings(); });
+
 document.getElementById("ai-provider-groq")!.addEventListener("click", () => {
   setAiProvider("groq");
   saveSettings();

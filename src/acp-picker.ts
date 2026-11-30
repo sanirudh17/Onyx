@@ -2,6 +2,14 @@
 // Effort levels come from the agent for the selected model, so the slider's
 // stops change with the model instead of being a fixed list.
 import { invoke } from "@tauri-apps/api/core";
+// Official agent icons from the ACP Registry (cdn.agentclientprotocol.com),
+// bundled so the picker never fetches anything at runtime.
+import claudeIcon from "./assets/agents/claude.svg?raw";
+import codexIcon from "./assets/agents/codex.svg?raw";
+import opencodeIcon from "./assets/agents/opencode.svg?raw";
+import antigravityIcon from "./assets/agents/antigravity.svg?raw";
+import piIcon from "./assets/agents/pi.svg?raw";
+import grokIcon from "./assets/agents/grok.svg?raw";
 
 interface AgentStatus { id: string; label: string; installed: boolean; running: boolean; installHint: string }
 interface Choice { id: string; name: string; description: string }
@@ -15,26 +23,62 @@ export interface AcpSettings {
   acpFavorites: string[];
 }
 
-const BADGES: Record<string, string> = { claude: "C", codex: "X", opencode: "O", antigravity: "A", pi: "π", grok: "G" };
+const ICONS: Record<string, string> = { claude: claudeIcon, codex: codexIcon, opencode: opencodeIcon, antigravity: antigravityIcon, pi: piIcon, grok: grokIcon };
+const STAR = '<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.2l2.1 4.3 4.7.7-3.4 3.3.8 4.7L8 12l-4.2 2.2.8-4.7L1.2 6.2l4.7-.7z"/></svg>';
+/// Fill `el` with the agent's icon (trusted, bundled SVG markup).
+function setIcon(el: HTMLElement, agent: string) {
+  el.innerHTML = ICONS[agent] ?? "";
+  const svg = el.querySelector("svg");
+  svg?.setAttribute("aria-hidden", "true");
+  svg?.removeAttribute("width");
+  svg?.removeAttribute("height");
+}
 const EFFORT_TONE: Record<string, string> = { none: "calm", minimal: "calm", low: "calm", default: "mid", medium: "mid", high: "warm", xhigh: "hot", max: "hot" };
 const FAVORITES = "__favorites";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
-export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<void> | void) {
-  const trigger = $<HTMLButtonElement>("acp-trigger");
-  const triggerText = $("acp-trigger-text");
-  const triggerBadge = $("acp-trigger-badge");
-  const status = $("acp-status");
-  const panel = $("acp-panel");
-  const tabs = $("acp-tabs");
-  const search = $<HTMLInputElement>("acp-search");
-  const list = $("acp-list");
-  const effortBox = $("acp-effort");
-  const effortLabel = $("acp-effort-label");
-  const effortRange = $<HTMLInputElement>("acp-effort-range");
-  const effortDots = $("acp-slider-dots");
-  const effortReset = $<HTMLButtonElement>("acp-effort-reset");
+export interface PickerOptions {
+  /// Element id prefix of the trigger button, its text/icon spans and status line.
+  prefix?: string;
+  /// Map the picker's fields onto other settings keys (e.g. Prompt Mode's own model).
+  keys?: Partial<Record<"aiProvider" | "acpAgent" | "acpModel" | "acpEffort", string>>;
+}
+
+/// The shared panel markup is cloned for every additional picker instance.
+function panelFor(prefix: string): HTMLElement {
+  const base = $("acp-panel");
+  if (prefix === "acp") return base;
+  const clone = base.cloneNode(true) as HTMLElement;
+  clone.id = `${prefix}-panel`;
+  clone.querySelectorAll("[id]").forEach((el) => el.removeAttribute("id"));
+  clone.classList.add("hidden");
+  document.body.appendChild(clone);
+  return clone;
+}
+
+export function initAcpPicker(rawSettings: () => AcpSettings, save: () => Promise<void> | void, options: PickerOptions = {}) {
+  const prefix = options.prefix ?? "acp";
+  const keys = options.keys ?? {};
+  // Read/write this instance's fields through the key map; favorites are shared.
+  const settings = (): AcpSettings => new Proxy(rawSettings() as unknown as Record<string, unknown>, {
+    get: (target, key: string) => target[(keys as Record<string, string>)[key] ?? key],
+    set: (target, key: string, value) => { target[(keys as Record<string, string>)[key] ?? key] = value; return true; },
+  }) as unknown as AcpSettings;
+  const trigger = $<HTMLButtonElement>(`${prefix}-trigger`);
+  const triggerText = $(`${prefix}-trigger-text`);
+  const triggerBadge = $(`${prefix}-trigger-badge`);
+  const status = $(`${prefix}-status`);
+  const panel = panelFor(prefix);
+  const part = <T extends HTMLElement>(role: string) => panel.querySelector(`[data-role="${role}"]`) as T;
+  const tabs = part("tabs");
+  const search = part<HTMLInputElement>("search");
+  const list = part("list");
+  const effortBox = part("effort");
+  const effortLabel = part("effort-label");
+  const effortRange = part<HTMLInputElement>("effort-range");
+  const effortDots = part("slider-dots");
+  const effortReset = part<HTMLButtonElement>("effort-reset");
 
   let agents: AgentStatus[] = [];
   const catalogs = new Map<string, Catalog>();
@@ -52,7 +96,7 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
     const catalog = catalogs.get(s.acpAgent);
     const model = s.acpModel || catalog?.currentModel || "";
     const effort = catalog?.efforts.find((e) => e.id === s.acpEffort)?.name ?? (catalog && !catalog.efforts.length ? "" : s.acpEffort);
-    triggerBadge.textContent = BADGES[s.acpAgent] ?? "?";
+    setIcon(triggerBadge, s.acpAgent);
     triggerBadge.dataset.agent = s.acpAgent;
     triggerText.textContent = [agentLabel(s.acpAgent), model ? modelName(s.acpAgent, model) : "Default model", effort ? capitalize(effort) : ""]
       .filter(Boolean).join(" · ");
@@ -88,7 +132,7 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
 
   function renderTabs() {
     tabs.replaceChildren();
-    const make = (id: string, label: string, content: string, dim = false) => {
+    const make = (id: string, label: string, dim = false) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "acp-tab" + (tab === id ? " active" : "") + (dim ? " dim" : "");
@@ -97,12 +141,12 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
       b.title = label;
       b.setAttribute("aria-label", label);
       b.dataset.agent = id;
-      b.textContent = content;
+      if (id === FAVORITES) b.innerHTML = STAR; else setIcon(b, id);
       b.addEventListener("click", () => selectTab(id));
       tabs.appendChild(b);
     };
-    make(FAVORITES, "Favorites", "★");
-    for (const a of agents) make(a.id, a.installed ? a.label : `${a.label} (not installed)`, BADGES[a.id] ?? a.label[0], !a.installed);
+    make(FAVORITES, "Favorites");
+    for (const a of agents) make(a.id, a.installed ? a.label : `${a.label} (not installed)`, !a.installed);
   }
 
   function selectTab(id: string) {
@@ -162,7 +206,7 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
         const badge = document.createElement("span");
         badge.className = "acp-badge small";
         badge.dataset.agent = a;
-        badge.textContent = BADGES[a] ?? "?";
+        setIcon(badge, a);
         row.appendChild(badge);
       }
       row.appendChild(name);

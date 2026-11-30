@@ -535,6 +535,62 @@
                   <p id="ai-model-status" class="ai-model-status" role="status" aria-live="polite"></p>
                 </div>
               </div>
+              <div class="setting-row" id="ai-editing-settings">
+                <div class="setting-label">
+                  <span class="label-text">Editing</span>
+                  <span class="label-hint">Clean removes filler, false starts and self-corrections, keeping only what you meant. Light only fixes spelling and punctuation. Terminals always stay literal.</span>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle-group">
+                    <button id="ai-editing-clean" class="toggle-btn active">Clean</button>
+                    <button id="ai-editing-light" class="toggle-btn">Light</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row" id="prompt-model-row">
+                <div class="setting-label">
+                  <span class="label-text">Prompt Mode model</span>
+                  <span class="label-hint">Prompt Mode rewrites your speech into a prompt. It can use a stronger model than everyday cleanup.</span>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle-group">
+                    <button id="prompt-model-same" class="toggle-btn active">Same as cleanup</button>
+                    <button id="prompt-model-custom" class="toggle-btn">Custom</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row setting-child hidden" id="prompt-provider-row">
+                <div class="setting-label">
+                  <span class="label-text">Prompt Mode provider</span>
+                </div>
+                <div class="setting-control">
+                  <div class="toggle-group">
+                    <button id="prompt-provider-groq" class="toggle-btn active">Groq cloud</button>
+                    <button id="prompt-provider-acp" class="toggle-btn">Local agent</button>
+                  </div>
+                </div>
+              </div>
+              <div class="setting-row setting-child hidden" id="prompt-groq-row">
+                <div class="setting-label">
+                  <label for="prompt-model-select" class="label-text">Prompt Mode Groq model</label>
+                </div>
+                <div class="setting-control">
+                  <select id="prompt-model-select"></select>
+                </div>
+              </div>
+              <div class="setting-row setting-child hidden" id="prompt-acp-row">
+                <div class="setting-label">
+                  <span class="label-text">Prompt Mode agent &amp; model</span>
+                </div>
+                <div class="setting-control ai-model-control">
+                  <button id="prompt-acp-trigger" class="acp-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
+                    <span class="acp-badge" id="prompt-acp-trigger-badge" aria-hidden="true"></span>
+                    <span class="acp-trigger-text" id="prompt-acp-trigger-text">Choose an agent</span>
+                    <svg class="acp-trigger-chevron" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5 6 7.5 9 4.5" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                  </button>
+                  <p id="prompt-acp-status" class="ai-model-status" role="status" aria-live="polite"></p>
+                </div>
+              </div>
             </div>
           </div>
           <div class="settings-group">
@@ -928,23 +984,23 @@
     </dialog>
     <script type="module" src="/src/main.ts"></script>
     <div id="acp-panel" class="acp-panel hidden" role="dialog" aria-label="Choose agent model and effort">
-      <div class="acp-tabs" role="tablist" id="acp-tabs"></div>
+      <div class="acp-tabs" role="tablist" data-role="tabs" id="acp-tabs"></div>
       <div class="acp-search">
         <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-        <input id="acp-search" type="text" placeholder="Search models..." autocomplete="off" spellcheck="false" />
+        <input data-role="search" id="acp-search" type="text" placeholder="Search models..." autocomplete="off" spellcheck="false" />
       </div>
-      <div class="acp-list" id="acp-list" role="listbox"></div>
-      <div class="acp-effort hidden" id="acp-effort">
+      <div class="acp-list" data-role="list" id="acp-list" role="listbox"></div>
+      <div class="acp-effort hidden" data-role="effort" id="acp-effort">
         <div class="acp-effort-head">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/></svg>
-          <span id="acp-effort-label" class="acp-effort-label"></span>
-          <button id="acp-effort-reset" class="acp-icon-btn" type="button" title="Reset to Low (recommended for dictation)" aria-label="Reset effort">
+          <span data-role="effort-label" id="acp-effort-label" class="acp-effort-label"></span>
+          <button data-role="effort-reset" id="acp-effort-reset" class="acp-icon-btn" type="button" title="Reset to Low (recommended for dictation)" aria-label="Reset effort">
             <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 8a4.5 4.5 0 1 0 1.3-3.2M3.5 2.5v2.8h2.8" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
         </div>
         <div class="acp-slider">
-          <div class="acp-slider-dots" id="acp-slider-dots" aria-hidden="true"></div>
-          <input id="acp-effort-range" type="range" min="0" max="1" step="1" value="0" aria-label="Effort" />
+          <div class="acp-slider-dots" data-role="slider-dots" id="acp-slider-dots" aria-hidden="true"></div>
+          <input data-role="effort-range" id="acp-effort-range" type="range" min="0" max="1" step="1" value="0" aria-label="Effort" />
         </div>
       </div>
     </div>
