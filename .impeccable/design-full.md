@@ -17,29 +17,29 @@ colors:
   danger: "#e5484d"
 typography:
   title:
-    fontFamily: "Inter, Segoe UI Variable Text, system-ui, sans-serif"
+    fontFamily: "Inter, sans-serif"
     fontSize: "18px"
     fontWeight: 600
     lineHeight: 1.25
     letterSpacing: "-0.015em"
   figure:
-    fontFamily: "Inter, system-ui, sans-serif"
+    fontFamily: "Inter, sans-serif"
     fontSize: "20px"
     fontWeight: 600
     lineHeight: 1.1
     letterSpacing: "-0.02em"
   body:
-    fontFamily: "Inter, system-ui, sans-serif"
+    fontFamily: "Inter, sans-serif"
     fontSize: "13px"
     fontWeight: 400
     lineHeight: 1.5
   label:
-    fontFamily: "Inter, system-ui, sans-serif"
+    fontFamily: "Inter, sans-serif"
     fontSize: "12px"
     fontWeight: 500
     lineHeight: 1
   mono:
-    fontFamily: "Geist Mono, ui-monospace, Consolas, monospace"
+    fontFamily: "Geist Mono, monospace"
     fontSize: "10.5px"
     fontWeight: 400
     lineHeight: 1.3
@@ -61,30 +61,30 @@ components:
     textColor: "#ffffff"
     typography: "{typography.label}"
     rounded: "{rounded.control}"
-    padding: "0 12px"
-    height: "26px"
+    padding: "0 16px"
+    height: "30px"
   button-secondary:
     backgroundColor: "transparent"
     textColor: "{colors.text-secondary}"
     typography: "{typography.label}"
     rounded: "{rounded.control}"
-    padding: "0 12px"
-    height: "26px"
+    padding: "0 16px"
+    height: "30px"
   switch-track:
     backgroundColor: "{colors.track}"
     rounded: "{rounded.switch-track}"
-    padding: "2px"
+    padding: "3px"
   switch-option:
     textColor: "{colors.text-secondary}"
     typography: "{typography.label}"
     rounded: "{rounded.switch-thumb}"
-    padding: "0 12px"
-    height: "24px"
+    padding: "0 16px"
+    height: "28px"
   icon-button:
     backgroundColor: "transparent"
     textColor: "{colors.text-secondary}"
     rounded: "6px"
-    size: "26px"
+    size: "28px"
   panel:
     backgroundColor: "{colors.card}"
     rounded: "{rounded.panel}"
@@ -112,7 +112,7 @@ Inter (hinted builds, for crisp 11-13px text on Windows) carries every interface
 
 - Sidebar 220px (64px collapsed): app pages (Home, History, Insights, AI, Engine, Recording, Dictionary, Snippets), Settings at the foot. Settings holds General, Commands and Appearance.
 - Page gutters scale with the window (`clamp(24px, 3.2vw, 56px)`); no fixed content width.
-- Home and Insights centre their content block vertically so space above and below is equal; History is a framed two-pane split that fills the height.
+- Pages anchor to the top and fill the window: Home's recent list, Insights' activity row and History's split take the remaining height with equal top and bottom padding.
 - Spacing on a 4px scale; tight inside groups (4-8px), generous between groups (24-32px).
 
 ## Elevation & Depth
@@ -126,8 +126,8 @@ Small, consistent radii: 6px thumbs and icon buttons, 7px controls, 8px switch t
 ## Components
 
 - **Option switch:** a recessed `track` holding options; a raised, softly lit thumb glides to the chosen one (240ms), gives slightly while pressed, and the chosen label brightens. No colour fill, no marks under labels. Settings tabs use the same control.
-- **Buttons:** 26px; primary is indigo (one per page), secondary is outlined. Hover lifts 1px (140ms in, 200ms out); press sinks 1px and scales to 0.985 (90ms).
-- **Icon buttons:** 26px squares with Hugeicons at 14px (stroke 1.5).
+- **Buttons:** 30px; primary is indigo (one per page), secondary is outlined. Hover lifts 1px (140ms in, 200ms out); press sinks 1px and scales to 0.985 (90ms).
+- **Icon buttons:** 28px squares with Hugeicons at 14px (stroke 1.5).
 - **Sidebar marker:** a neutral wash that glides between pages.
 - **History:** list rows (time in Geist Mono, two-line preview, words, microphone mark when a recording is kept) and a frameless reading pane with one meta line, a scrubbable waveform and the text at 13px.
 - **Recording pill:** a dark rounded island with a dot scope; resting dots are neutral, voice energy lights them indigo; it wipes out when the text lands.
@@ -136,7 +136,7 @@ Small, consistent radii: 6px thumbs and icon buttons, 7px controls, 8px switch t
 
 - Do keep indigo for voice and the one primary action.
 - Do keep text small; titles 18px, figures 20px at most.
-- Do let pages fill the window and balance their vertical space.
+- Do anchor pages to the top and let their main content fill the window.
 - Do respect reduced motion: thumbs and markers jump, nothing animates.
 - Don't add bars down one side of a box, gradient text, or tinted dark canvases.
 - Don't add a second opaque layer behind the content pane.
