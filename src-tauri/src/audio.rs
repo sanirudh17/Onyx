@@ -221,6 +221,18 @@ impl AudioRecorder {
     }
 
     /// Release the raw capture buffer. Called by the recorder after the engine is done with it.
+    /// The stopped capture as 16 kHz mono for History playback: the speaker's
+    /// own audio (no recognition chain), peak-normalized to a comfortable level.
+    pub fn playback_pcm(&self) -> Option<Vec<i16>> {
+        let samples = self.samples.lock().unwrap();
+        if samples.is_empty() || self.source_sample_rate == 0 { return None; }
+        let mono = self.stopped_pcm.lock().unwrap().as_ref().cloned()
+            .unwrap_or_else(|| resample(&downmix_to_mono(&samples, self.source_channels), self.source_sample_rate, 16_000));
+        let peak = mono.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let gain = if peak > 1e-4 { (0.89 / peak).min(8.0) } else { 1.0 };
+        Some(mono.iter().map(|v| ((v * gain).clamp(-1.0, 1.0) * 32767.0) as i16).collect())
+    }
+
     pub fn clear_samples(&self) {
         self.stopped_pcm.lock().unwrap().take();
         let mut samples = self.samples.lock().unwrap();

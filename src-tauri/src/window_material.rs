@@ -2,7 +2,7 @@
 //! custom composition target, focus repaint hook, or delayed backdrop reset.
 
 #[cfg(windows)]
-pub fn apply(hwnd: *mut std::ffi::c_void, dark: bool) -> Option<&'static str> {
+pub fn apply(hwnd: *mut std::ffi::c_void, dark: bool, wanted: bool) -> Option<&'static str> {
     use std::ffi::c_void;
     #[repr(C)]
     struct Margins { left: i32, right: i32, top: i32, bottom: i32 }
@@ -26,6 +26,9 @@ pub fn apply(hwnd: *mut std::ffi::c_void, dark: bool) -> Option<&'static str> {
         let set = |attribute, value: u32| DwmSetWindowAttribute(hwnd, attribute, (&value as *const u32).cast(), 4);
         let _ = set(20, dark as u32);
         let _ = set(33, 2);
+        // The user's Acrylic setting and Windows' own transparency switch
+        // must both allow it; otherwise the window uses its opaque surface.
+        let enabled = if wanted { enabled } else { 0 };
         let accepted = set(38, if enabled != 0 { 3 } else { 1 }) >= 0 && enabled != 0;
         let inset = if accepted { -1 } else { 1 };
         let margins = Margins { left: inset, right: inset, top: inset, bottom: inset };

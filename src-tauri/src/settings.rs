@@ -102,6 +102,10 @@ pub struct Settings {
     #[serde(rename="localModel",default="default_local_model")] pub local_model: String,
     /// Ctrl+Alt+V pastes the most recent dictation again (from Hex).
     #[serde(rename="pasteLastEnabled",default="default_true")] pub paste_last_enabled: bool,
+    /// Windows acrylic behind the main window. Off uses the opaque surface.
+    #[serde(rename="acrylic",default="default_true")] pub acrylic: bool,
+    /// Keep each dictation's audio for History playback (deleted after 7 days).
+    #[serde(rename="keepRecordings",default="default_true")] pub keep_recordings: bool,
     /// Shorten long silences before recognition (from Hex).
     #[serde(rename="skipLongPauses",default="default_true")] pub skip_long_pauses: bool,
     /// Write Mode provider: "groq" or "gemini".
@@ -215,6 +219,8 @@ impl Default for Settings {
             media_while_dictating: default_media_mode(),
             local_model: default_local_model(),
             paste_last_enabled: true,
+            acrylic: true,
+            keep_recordings: true,
             skip_long_pauses: true,
             write_provider: default_ai_provider(),
             write_gemini_model: default_gemini_model(),

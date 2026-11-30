@@ -15,6 +15,7 @@ pub mod paste;
 pub mod recorder;
 pub mod downloader;
 pub mod history;
+pub mod history_audio;
 pub mod data_cleanup;
 pub mod dictionary;
 pub mod vocabulary;

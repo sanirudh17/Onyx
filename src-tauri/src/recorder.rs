@@ -67,6 +67,8 @@ pub struct Recorder {
 
 struct Finalization {
     raw_text: String,
+    /// The speaker's audio for History playback, when recordings are kept.
+    playback: Option<Vec<i16>>,
     duration_secs: f32,
     capture_id: u128,
     transcription_started_at: Instant,
@@ -592,6 +594,10 @@ impl Recorder {
                 }
             }
         }
+        // Keep a copy for History playback before the raw buffer is released.
+        let playback = if settings.keep_recordings && write_session.is_none() {
+            self.audio_recorder.lock().unwrap().playback_pcm()
+        } else { None };
         // The engine is done and live workers have been joined: release the
         // raw capture buffer instead of holding it until the next start().
         self.audio_recorder.lock().unwrap().clear_samples();
@@ -620,7 +626,7 @@ impl Recorder {
         };
 
         self.finish_transcript(app, history, dictionary, app_dir, Finalization {
-            raw_text, duration_secs, capture_id, transcription_started_at,
+            raw_text, playback, duration_secs, capture_id, transcription_started_at,
             session_context, write_session, observation, settings: settings.clone(), deliver: true,
         }).await
     }
@@ -643,7 +649,7 @@ impl Recorder {
         history: &Mutex<crate::history::History>, dictionary: &Mutex<Dictionary>,
         app_dir: &PathBuf, job: Finalization,
     ) -> Result<String, String> {
-        let Finalization { raw_text, duration_secs, capture_id, transcription_started_at,
+        let Finalization { raw_text, playback, duration_secs, capture_id, transcription_started_at,
             session_context, write_session, mut observation, settings, deliver } = job;
         // Prompt Mode may run on its own provider/model.
         let settings = if settings.ai_profile == "prompt" { settings.for_prompt_mode() } else { settings };
@@ -994,6 +1000,21 @@ impl Recorder {
                 crate::debug_log::log(app_dir,&format!("History persistence failed: {error}"));
                 notify_user(app,"The transcript is available in History, but could not be saved to disk.");
             }
+            if let Some(pcm) = playback {
+                let (ids, newest) = {
+                    let h = history.lock().unwrap();
+                    (h.items.iter().map(|i| i.id.clone()).collect::<Vec<_>>(), h.items.first().map(|i| i.id.clone()))
+                };
+                let dir = app_dir.to_path_buf();
+                std::thread::spawn(move || {
+                    if let Some(id) = newest {
+                        if let Err(error) = crate::history_audio::save(&dir, &id, &pcm) {
+                            eprintln!("[Onyx] Could not keep the recording for playback: {error}");
+                        }
+                    }
+                    crate::history_audio::prune(&dir, &ids);
+                });
+            }
             let _ = app.emit("history-updated", ());
             // Hide the pill as the text lands, not after: the overlay update is
             // queued through the webview, so issuing it after the paste left the
@@ -1058,7 +1079,7 @@ impl Recorder {
                 _ => return Err("Choose a supported engine in Engine settings before retrying.".into()),
             };
             self.finish_transcript(app, history, dictionary, app_dir, Finalization {
-                raw_text, duration_secs, capture_id: id.parse().map_err(|_| "Invalid recovery identifier")?,
+                raw_text, playback: None, duration_secs, capture_id: id.parse().map_err(|_| "Invalid recovery identifier")?,
                 transcription_started_at: started, session_context: None, write_session: None,
                 observation: None, settings: settings.clone(), deliver: false,
             }).await

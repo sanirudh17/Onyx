@@ -75,6 +75,7 @@ pub fn clear_local_data(app_dir: &Path, history: &mut History) -> Result<ClearDa
         ..Default::default()
     };
     *history = History::default();
+    crate::history_audio::delete_all(app_dir);
     remove_generated_file(&app_dir.join("typr.log"), &root, &mut report);
     match fs::read_dir(app_dir) {
         Ok(entries) => for entry in entries {

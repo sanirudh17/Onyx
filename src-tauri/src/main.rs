@@ -33,26 +33,27 @@ fn launched_hidden() -> bool {
     std::env::args().any(|a| a == "--hidden")
 }
 
-fn apply_window_material(window: &tauri::WebviewWindow, light: bool, follows_system: bool) -> bool {
+fn apply_window_material(window: &tauri::WebviewWindow, light: bool, follows_system: bool, acrylic: bool) -> bool {
     #[cfg(windows)] {
         let _ = window.set_theme(if follows_system { None } else { Some(if light { tauri::Theme::Light } else { tauri::Theme::Dark }) });
-        let backend = window.hwnd().ok().and_then(|hwnd| typr_lib::window_material::apply(hwnd.0 as _, !light));
+        let backend = window.hwnd().ok().and_then(|hwnd| typr_lib::window_material::apply(hwnd.0 as _, !light, acrylic));
         let bg = if backend.is_some() { tauri::window::Color(0, 0, 0, 0) }
             else if light { tauri::window::Color(238, 240, 243, 255) }
             else { tauri::window::Color(9, 9, 11, 255) };
         let _ = window.set_background_color(Some(bg));
         return backend.is_some();
     }
-    #[cfg(not(windows))] { let _ = (window, light, follows_system); false }
+    #[cfg(not(windows))] { let _ = (window, light, follows_system, acrylic); false }
 }
 
 /// One resolved appearance request, independent of asynchronous settings saves.
 #[tauri::command]
-fn window_material(window: tauri::WebviewWindow, theme: String, light: bool) -> Result<bool, String> {
+fn window_material(window: tauri::WebviewWindow, theme: String, light: bool, acrylic: Option<bool>) -> Result<bool, String> {
     if window.label() != "main" || !matches!(theme.as_str(), "dark" | "light" | "system") {
         return Err("Invalid material request".into());
     }
-    Ok(apply_window_material(&window, light, theme == "system"))
+    let acrylic = acrylic.unwrap_or_else(|| window.state::<AppState>().settings.lock().unwrap().acrylic);
+    Ok(apply_window_material(&window, light, theme == "system", acrylic))
 }
 
 /// Which configured hotkey fired. `Secondary` routes the dictation through the
@@ -889,7 +890,25 @@ fn remove_app_rule(state: State<AppState>, index: usize) -> Result<(), String> {
 
 #[tauri::command]
 fn delete_transcription(state: State<AppState>, id: String) -> Result<(), String> {
-    state.history.lock().unwrap().delete_item(&id, &state.app_dir)
+    state.history.lock().unwrap().delete_item(&id, &state.app_dir)?;
+    typr_lib::history_audio::delete(&state.app_dir, &id);
+    Ok(())
+}
+
+/// The kept recording for a History entry, as raw WAV bytes (binary IPC).
+#[tauri::command]
+fn history_audio(state: State<AppState>, id: String) -> Result<tauri::ipc::Response, String> {
+    let path = typr_lib::history_audio::path_for(&state.app_dir, &id)
+        .ok_or("No recording is kept for this dictation.")?;
+    std::fs::read(path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
+}
+
+/// Ids of History entries that still have a kept recording.
+#[tauri::command]
+fn history_audio_ids(state: State<AppState>) -> Vec<String> {
+    let history = state.history.lock().unwrap();
+    history.items.iter().filter(|i| typr_lib::history_audio::path_for(&state.app_dir, &i.id).is_some())
+        .map(|i| i.id.clone()).collect()
 }
 
 #[tauri::command]
@@ -1490,6 +1509,8 @@ fn main() {
             set_secondary_profile,
             get_history,
             delete_transcription,
+            history_audio,
+            history_audio_ids,
             get_recovery_recordings,
             retry_recording,
             delete_recovery_recording,
@@ -1590,7 +1611,8 @@ fn main() {
                 Ok(window) => {
                     prevent_white_erase(&window);
 
-                    let applied = apply_window_material(&window, light, theme_pref == "system");
+                    let acrylic = app.state::<AppState>().settings.lock().unwrap().acrylic;
+                    let applied = apply_window_material(&window, light, theme_pref == "system", acrylic);
                     let _ = window.eval(if applied { "document.documentElement.dataset.material = 'glass'" } else { "document.documentElement.dataset.material = 'opaque'" });
                     match Image::from_bytes(include_bytes!("../icons/icon.png")) {
                         Ok(icon) => {
