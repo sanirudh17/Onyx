@@ -40,7 +40,8 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
   const catalogs = new Map<string, Catalog>();
   const loading = new Map<string, Promise<Catalog | null>>();
   const errors = new Map<string, string>();
-  let tab = settings().acpAgent || "claude";
+  // Settings load asynchronously after this module initializes; read them lazily.
+  let tab = "claude";
 
   const agentLabel = (id: string) => agents.find((a) => a.id === id)?.label ?? id;
   const modelName = (agent: string, model: string) =>
@@ -252,11 +253,15 @@ export function initAcpPicker(settings: () => AcpSettings, save: () => Promise<v
     const r = trigger.getBoundingClientRect();
     const width = Math.max(340, r.width);
     const left = Math.min(window.innerWidth - width - 12, Math.max(12, r.right - width));
-    const below = window.innerHeight - r.bottom - 12;
+    const below = window.innerHeight - r.bottom - 18;
+    const above = r.top - 18;
     panel.style.width = `${width}px`;
     panel.style.left = `${left}px`;
-    const height = Math.min(panel.scrollHeight || 420, 460);
-    if (below >= height || below >= r.top) { panel.style.top = `${r.bottom + 6}px`; panel.style.bottom = ""; }
+    // Always fit inside the window so the effort footer stays visible.
+    const wanted = 460;
+    const downward = below >= Math.min(wanted, 320) || below >= above;
+    panel.style.maxHeight = `${Math.max(220, Math.min(wanted, downward ? below : above))}px`;
+    if (downward) { panel.style.top = `${r.bottom + 6}px`; panel.style.bottom = ""; }
     else { panel.style.bottom = `${window.innerHeight - r.top + 6}px`; panel.style.top = ""; }
   }
 
