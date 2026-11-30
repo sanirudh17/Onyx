@@ -14,9 +14,9 @@
         display: none;
         align-items: center;
         justify-content: center;
-        width: 116px;
-        height: 34px;
-        border-radius: 12px;
+        width: 84px;
+        height: 26px;
+        border-radius: 10px;
         background: rgba(10, 10, 12, 0.9);
         backdrop-filter: blur(18px);
         -webkit-backdrop-filter: blur(18px);
@@ -33,7 +33,7 @@
       @keyframes fold {
         to { opacity: 0; transform: scale(0.8, 0.6); filter: blur(3px); }
       }
-      canvas { width: 96px; height: 20px; display: block; }
+      canvas { width: 66px; height: 18px; display: block; }
 
       html[data-theme="light"] .island {
         --dot: 79, 89, 196;
@@ -42,7 +42,7 @@
         box-shadow: 0 8px 26px rgba(20, 24, 33, 0.16), 0 1px 3px rgba(20, 24, 33, 0.12);
       }
 
-      .write-caption { display: none; position: absolute; top: calc(50% + 24px); max-width: 280px; padding: 5px 9px; border-radius: 8px; font: 12px/1.4 "Geist", system-ui, sans-serif; color: #f1f1f5; background: rgba(14, 14, 17, 0.94); text-align: center; }
+      .write-caption { display: none; position: absolute; top: calc(50% + 20px); max-width: 280px; padding: 5px 9px; border-radius: 8px; font: 12px/1.4 "Geist", system-ui, sans-serif; color: #f1f1f5; background: rgba(14, 14, 17, 0.94); text-align: center; }
       html[data-theme="light"] .write-caption { color: #242630; background: rgba(255, 255, 255, 0.96); }
 
       @media (prefers-reduced-motion: reduce) {
@@ -52,7 +52,7 @@
   </head>
   <body>
     <div class="island" id="pill" role="status" aria-live="polite" aria-label="Onyx dictation">
-      <canvas id="scope" width="96" height="20"></canvas>
+      <canvas id="scope" width="66" height="18"></canvas>
     </div>
     <script type="module">
       import { invoke } from "@tauri-apps/api/core";
@@ -95,64 +95,76 @@
       const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
       let dotColor = "129, 140, 248";
 
-      // Dot scope: a field of dots. While recording, each column holds the
-      // voice level at one moment, newest on the right, so speech scrolls
-      // left like a scope trace. Processing sweeps a soft light across the
-      // field; completion wipes it out.
-      const COLS = 16, ROWS = 4, PITCH = 6, DOT = 2.4;
-      const W = 96, H = 20;
+      // Rope: one line pinned at both ends that vibrates with the voice.
+      // Loudness sets how far it swings; pitch sets how tight its waves are,
+      // so the rope follows the shape of what is said. Processing rolls a
+      // steady wave with a travelling glint; completion pulls it taut.
+      const W = 66, H = 18, MID = H / 2;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
       canvas.width = W * dpr; canvas.height = H * dpr;
       ctx.scale(dpr, dpr);
-      const offsetX = (W - (COLS - 1) * PITCH) / 2;
-      const offsetY = (H - (ROWS - 1) * PITCH) / 2;
+      ctx.lineCap = "round"; ctx.lineJoin = "round";
 
-      let trace = new Array(COLS).fill(0);   // level per column, 0..1
-      let level = 0;                          // smoothed live level
-      let mode = "hidden";                    // recording | processing | done | hidden
-      let started = 0, lastShift = 0, frame = null;
+      let level = 0, shown = 0;        // live loudness and the eased amplitude drawn
+      let pitch = 0.35, shownPitch = 0.35;
+      let mode = "hidden";             // recording | processing | done | hidden
+      let started = 0, frame = null, last = 0, phase = 0;
+
+      function rope(amplitude, k, t, from, to, alpha, width) {
+        ctx.beginPath();
+        for (let x = from; x <= to; x += 1) {
+          const u = x / W;
+          const pin = Math.pow(Math.sin(Math.PI * u), 1.15);
+          const wave = Math.sin(k * x - t * 7.5) * 0.62
+            + Math.sin(k * 1.9 * x + t * 4.3 + 1.7) * 0.26
+            + Math.sin(k * 0.55 * x - t * 2.6 + 0.6) * 0.12;
+          const y = MID + pin * amplitude * wave;
+          if (x === from) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = `rgba(${dotColor}, ${alpha})`;
+        ctx.lineWidth = width;
+        ctx.stroke();
+      }
 
       function draw(now) {
+        const dt = last ? Math.min(0.05, (now - last) / 1000) : 0.016;
+        last = now;
         ctx.clearRect(0, 0, W, H);
         const t = (now - started) / 1000;
-        for (let c = 0; c < COLS; c++) {
-          for (let r = 0; r < ROWS; r++) {
-            let lit;
-            if (mode === "recording") {
-              // Rows light outward from the centre line as the level rises.
-              const fromCentre = Math.abs(r - (ROWS - 1) / 2) / ((ROWS - 1) / 2);
-              const reach = trace[c] * 1.25;
-              lit = 0.16 + 0.84 * Math.max(0, Math.min(1, (reach - fromCentre * 0.85) * 2.2));
-            } else if (mode === "processing") {
-              const sweep = ((t * 0.9) % 1.4) * COLS - 2;
-              const d = Math.abs(c - sweep);
-              lit = 0.16 + 0.7 * Math.max(0, 1 - d / 3.2) * (0.75 + 0.25 * Math.sin(r + t * 6));
-            } else if (mode === "done") {
-              const edge = (t / 0.3) * (COLS + 3);
-              lit = c < edge - 3 ? 0.06 : c < edge ? 1 : 0.4;
-            } else lit = 0;
-            if (lit <= 0.01) continue;
-            ctx.fillStyle = `rgba(${dotColor}, ${lit.toFixed(3)})`;
-            ctx.beginPath();
-            ctx.arc(offsetX + c * PITCH, offsetY + r * PITCH, DOT / 2 + (lit > 0.8 ? 0.25 : 0), 0, Math.PI * 2);
-            ctx.fill();
-          }
+        phase += dt;
+        if (mode === "recording") {
+          shown += (level - shown) * (level > shown ? 0.5 : 0.18);
+          shownPitch += (pitch - shownPitch) * 0.12;
+          const amplitude = 0.7 + shown * (MID - 2);
+          const k = (2 * Math.PI / W) * (1.4 + shownPitch * 2.6);
+          rope(amplitude, k, phase, 0, W, 0.16, 4.2);
+          rope(amplitude, k, phase, 0, W, 0.95, 1.6);
+        } else if (mode === "processing") {
+          const k = (2 * Math.PI / W) * 2.2;
+          rope(2.6, k, phase * 0.7, 0, W, 0.16, 4.2);
+          rope(2.6, k, phase * 0.7, 0, W, 0.55, 1.5);
+          const glint = ((t * 0.85) % 1.3) * W - 8;
+          ctx.save();
+          ctx.beginPath(); ctx.rect(glint - 9, 0, 18, H); ctx.clip();
+          rope(2.6, k, phase * 0.7, 0, W, 1, 1.7);
+          ctx.restore();
+        } else if (mode === "done") {
+          const p = Math.min(1, t / 0.3);
+          const ease = 1 - Math.pow(1 - p, 3);
+          const half = (W / 2) * (1 - ease);
+          rope(1.5 * (1 - ease), 2 * Math.PI / W * 2, phase, W / 2 - half, W / 2 + half, 0.95 * (1 - ease * 0.6), 1.6);
         }
       }
 
       function loop(now) {
         if (mode === "hidden") { frame = null; return; }
-        if (mode === "recording" && now - lastShift > 55) {
-          lastShift = now;
-          trace.shift(); trace.push(level);
-        }
         if (mode === "done" && now - started > 300) { finishHide(); return; }
         draw(now);
         frame = requestAnimationFrame(loop);
       }
       function start(newMode) {
-        mode = newMode; started = performance.now();
-        if (reduceMotion.matches && newMode !== "recording") { draw(started + 400); return; }
+        mode = newMode; started = performance.now(); last = 0;
+        if (reduceMotion.matches && newMode !== "recording") { phase = 0; draw(started + 150); return; }
         if (!frame) frame = requestAnimationFrame(loop);
       }
 
@@ -162,13 +174,18 @@
         frequencyPending = true;
         try {
           const bands = await invoke("get_frequency_bands");
-          let raw = 0;
-          for (let i = 0; i < 16; i++) if (bands[i] > raw) raw = bands[i];
-          // Perceptual loudness: map a dB window onto 0..1 so normal speech
-          // fills the scope without shouting.
+          let raw = 0, sum = 0, weighted = 0;
+          for (let i = 0; i < 16; i++) {
+            const v = bands[i] || 0;
+            if (v > raw) raw = v;
+            sum += v; weighted += v * i;
+          }
+          // Perceptual loudness: a dB window onto 0..1, so normal speech
+          // swings the rope without shouting.
           const db = 20 * Math.log10(raw + 1e-4);
-          const target = Math.max(0, Math.min(1, (db + 40) / 37));
-          level = level + (target - level) * (target > level ? 0.65 : 0.25);
+          level = Math.max(0, Math.min(1, (db + 42) / 38));
+          // Spectral centroid over the voice range: higher pitch, tighter waves.
+          if (sum > 0.03) pitch = Math.max(0, Math.min(1, (weighted / sum - 2) / 5));
         } catch (e) { console.error("freq error:", e); }
         finally { frequencyPending = false; }
       }
@@ -194,7 +211,7 @@
         if (state === "recording" || state === "processing") {
           if (!pill.classList.contains("visible")) { pill.className = "island visible"; }
           if (state === "recording") {
-            trace = new Array(COLS).fill(0); level = 0; lastShift = 0;
+            level = 0; shown = 0; pitch = 0.35; shownPitch = 0.35;
             pollFrequency();
             pollInterval = setInterval(pollFrequency, 25);
           }

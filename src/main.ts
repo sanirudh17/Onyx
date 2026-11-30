@@ -408,7 +408,7 @@ navItems.forEach((item) => {
   });
 });
 
-const SETTINGS_PANELS = ["general", "engine", "ai", "commands", "recording", "appearance"];
+const SETTINGS_PANELS = ["general", "commands", "appearance"];
 /** Show an app page (or a Settings panel by name). */
 function showPage(target: string) {
   if (SETTINGS_PANELS.includes(target)) { showPage("settings"); showSettingsPanel(target); return; }
@@ -422,6 +422,7 @@ function showPage(target: string) {
   }
   moveNavMarker();
   if (target === "settings") syncSettingsMarker();
+  if (target === "ai" || target === "recording") void refreshAiModels();
 }
 function showSettingsPanel(panel: string) {
   document.querySelectorAll<HTMLElement>(".settings-tab").forEach((tab) => {
@@ -438,7 +439,6 @@ function showSettingsPanel(panel: string) {
     } else if (!on) p.classList.remove("active", "page-enter");
   });
   syncSettingsMarker();
-  if (panel === "ai" || panel === "recording") void refreshAiModels();
 }
 document.querySelectorAll<HTMLElement>(".settings-tab").forEach((tab, index, all) => {
   tab.addEventListener("click", () => showSettingsPanel(tab.dataset.panel || "general"));
@@ -1431,7 +1431,7 @@ listen<{ percent: number }>("download-progress", (event) => {
 window.setInterval(() => {
   if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
 }, 3000);
-// Write Mode provider: Groq or a local agent with its own model and effort.
+// Write Mode provider: Gemini or Groq, each with its own model.
 function setWriteProvider(provider: string) {
   const gemini = provider === "gemini";
   currentSettings.writeProvider = gemini ? "gemini" : "groq";
@@ -2305,7 +2305,7 @@ async function loadHistory(forceFetch = true) {
 
   for (const [groupName, items] of groups.entries()) {
     const header = document.createElement("div");
-    header.style.cssText = "font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; color: var(--text); margin: 16px 0 6px 4px;";
+    header.className = "feed-day";
     header.textContent = groupName;
     transcriptionFeed.appendChild(header);
 

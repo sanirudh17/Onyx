@@ -2,38 +2,26 @@
 // History playback, the Home overview and Insights. Behaviour of settings stays
 // in main.ts; this module only renders and animates.
 import { invoke } from "@tauri-apps/api/core";
-import {
-  Home01Icon, Clock01Icon, ChartLineData01Icon, Book02Icon, QuoteDownIcon, Settings01Icon,
-  Settings02Icon, CpuIcon, AiMagicIcon, CommandIcon, Mic01Icon, PaintBrush01Icon, SidebarLeftIcon,
-  SearchIcon, PlayIcon, PauseIcon, Copy01Icon, Tick02Icon, ArrowRight01Icon,
-} from "@hugeicons/core-free-icons";
-
-type IconNode = [string, Record<string, string | number>][];
-const ICONS: Record<string, IconNode> = {
-  Home01Icon, Clock01Icon, ChartLineData01Icon, Book02Icon, QuoteDownIcon, Settings01Icon,
-  Settings02Icon, CpuIcon, AiMagicIcon, CommandIcon, Mic01Icon, PaintBrush01Icon, SidebarLeftIcon,
-  SearchIcon, PlayIcon, PauseIcon, Copy01Icon, Tick02Icon, ArrowRight01Icon,
-} as unknown as Record<string, IconNode>;
+// Small interface glyphs, drawn in the sidebar's own style: 16px grid,
+// 1.2-1.4 px strokes, round caps.
+const GLYPHS: Record<string, string> = {
+  PlayIcon: '<path d="M5.5 3.8v8.4a.6.6 0 00.9.5l6.6-4.2a.6.6 0 000-1L6.4 3.3a.6.6 0 00-.9.5z" fill="currentColor"/>',
+  PauseIcon: '<rect x="4.5" y="3.5" width="2.4" height="9" rx=".8" fill="currentColor"/><rect x="9.1" y="3.5" width="2.4" height="9" rx=".8" fill="currentColor"/>',
+  Copy01Icon: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.6" stroke="currentColor" stroke-width="1.2"/><path d="M10.5 5.5V4a1.5 1.5 0 00-1.5-1.5H4A1.5 1.5 0 002.5 4v5A1.5 1.5 0 004 10.5h1.5" stroke="currentColor" stroke-width="1.2"/>',
+  Tick02Icon: '<path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>',
+};
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-const kebab = (key: string) => key.replace(/[A-Z]/g, (c) => `-${c.toLowerCase()}`);
 
-/** An inline Hugeicons SVG (stroke 1.5, currentColor). */
+/** An inline interface glyph (currentColor). */
 export function icon(name: string, size = 16): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("width", String(size));
   svg.setAttribute("height", String(size));
   svg.setAttribute("fill", "none");
   svg.setAttribute("aria-hidden", "true");
-  for (const [tag, attrs] of ICONS[name] || []) {
-    const el = document.createElementNS(SVG_NS, tag);
-    for (const [key, value] of Object.entries(attrs)) {
-      if (key === "key") continue;
-      el.setAttribute(kebab(key), String(value));
-    }
-    svg.appendChild(el);
-  }
+  svg.innerHTML = GLYPHS[name] || "";
   return svg;
 }
 
@@ -111,13 +99,17 @@ let playerId = "";
 let playerUrl = "";
 const playerButtons = new Set<HTMLButtonElement>();
 
+function paintPlayButton(button: HTMLButtonElement) {
+  const playing = button.dataset.id === playerId && !!player && !player.paused;
+  button.classList.toggle("playing", playing);
+  button.setAttribute("aria-label", playing ? "Pause recording" : "Play recording");
+  button.replaceChildren(icon(playing ? "PauseIcon" : "PlayIcon", 14));
+}
 function syncPlayButtons() {
   playerButtons.forEach((button) => {
+    // Rows are re-rendered often; forget buttons that left the page.
     if (!button.isConnected) { playerButtons.delete(button); return; }
-    const playing = button.dataset.id === playerId && !!player && !player.paused;
-    button.classList.toggle("playing", playing);
-    button.setAttribute("aria-label", playing ? "Pause recording" : "Play recording");
-    button.replaceChildren(icon(playing ? "PauseIcon" : "PlayIcon", 14));
+    paintPlayButton(button);
   });
 }
 
@@ -154,7 +146,7 @@ export function playButton(id: string): HTMLButtonElement {
     e.stopPropagation();
     toggle(id).catch(() => { button.title = "This recording is no longer available"; button.disabled = true; });
   });
-  syncPlayButtons();
+  paintPlayButton(button);
   return button;
 }
 
