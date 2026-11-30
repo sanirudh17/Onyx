@@ -392,7 +392,15 @@ fn candidate(wrong: String, correct: String, max: usize, known: &[Entry]) -> Opt
     }
     // One deleted interior letter in an already capitalized name often means
     // accidental backspace, not a new preferred spelling (Supabase -> Supabse).
+    // Collapsing a doubled letter is a deliberate spelling fix (Aniruddh ->
+    // Anirudh, typed with backspace), not a slip.
+    let collapsed_double = {
+        let w: Vec<char> = old.chars().collect();
+        (1..w.len()).any(|i| w[i] == w[i - 1]
+            && w[..i].iter().chain(&w[i + 1..]).collect::<String>() == new)
+    };
     if !known_term
+        && !collapsed_double
         && wrong.chars().any(char::is_uppercase)
         && correct.chars().count() + 1 == wrong.chars().count()
         && strsim::levenshtein(&old, &new) == 1
@@ -549,6 +557,19 @@ mod tests {
         assert_eq!(c.len(), 2);
         assert_eq!(c[0].wrong, "supper base");
         assert_eq!(c[1].correct, "Anirudh");
+    }
+    #[test]
+    fn learns_character_level_name_fixes() {
+        // Backspace edits of a few letters, not only whole-word replacement.
+        for (a, b, want) in [
+            ("Hello, my name is Aniruddh.", "Hello, my name is Anirudh.", "Anirudh"),
+            ("Hello, my name is Anirud.", "Hello, my name is Anirudh.", "Anirudh"),
+            ("Hello, my name is Anirund.", "Hello, my name is Anirudh.", "Anirudh"),
+            ("ask nematron about it", "ask Nemotron about it", "Nemotron"),
+        ] {
+            let found = corrections(a, b, 32, &[]);
+            assert!(found.iter().any(|c| c.correct == want), "{a} -> {b}: {found:?}");
+        }
     }
     #[test]
     fn ignore_common_formatting_and_typos() {
