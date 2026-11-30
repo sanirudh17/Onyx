@@ -320,7 +320,7 @@ function renderHome(items: Item[]) {
   if (!list) return;
   list.replaceChildren();
   if (items.length === 0) { list.appendChild(el("p", "empty-note", "Your dictations will appear here.")); return; }
-  for (const item of items.slice(0, 6)) {
+  for (const item of items.slice(0, 30)) {
     const row = el("div", "recent-row");
     const text = el("p", "recent-text", item.text);
     const meta = el("span", "recent-time", relativeTime(item.timestamp));
@@ -403,23 +403,29 @@ function renderDetail(item: Item | null) {
   actions.append(copyButton(item.text), edit, iconButton("Delete02Icon", "Delete", () => bridge()?.delete(item.id), "danger"));
   head.append(titles, actions);
   pane.append(head);
+  const metaSlot = el("div");
+  pane.append(metaSlot);
   if (audioIds.has(item.id)) pane.appendChild(waveformPlayer(item.id, item.duration_secs));
   pane.appendChild(body);
 
-  const facts = el("dl", "detail-facts");
+  metaSlot.replaceWith(facts(item));
+}
+
+function facts(item: Item): HTMLElement {
+  const line = el("p", "detail-meta");
   const pace = item.duration_secs > 1 ? Math.round(item.word_count / (item.duration_secs / 60)) : 0;
   const kept = new Date((item.timestamp + 7 * 86400) * 1000);
-  for (const [term, value] of [
-    ["Words", item.word_count.toLocaleString()],
-    ["Length", clock(item.duration_secs)],
-    ["Speaking pace", pace ? `${pace} wpm` : "—"],
-    ["Recording", audioIds.has(item.id) ? `Kept until ${kept.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "Not kept"],
-  ]) {
-    const row = el("div");
-    row.append(el("dt", "", term), el("dd", "", value));
-    facts.appendChild(row);
-  }
-  pane.appendChild(facts);
+  const parts = [
+    `${item.word_count.toLocaleString()} words`,
+    clock(item.duration_secs),
+    pace ? `${pace} wpm` : "",
+    audioIds.has(item.id) ? `recording kept until ${kept.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "no recording",
+  ].filter(Boolean);
+  parts.forEach((part, i) => {
+    if (i) line.appendChild(el("span", "meta-dot", "·"));
+    line.appendChild(el("span", "", part));
+  });
+  return line;
 }
 
 // ── Insights ──────────────────────────────────────────────────────────────
@@ -472,7 +478,10 @@ function renderInsights(items: Item[]) {
     return best;
   })();
   head.append(el("h3", "subsection-title", `${streakOf(items)} day streak`), el("span", "activity-meta", `Longest ${longest} days`));
-  const weeks = 18;
+  const cell = 14, gap = 3;
+  const rootWidth = root.clientWidth || 800;
+  const available = Math.max(200, (rootWidth >= 1100 ? (rootWidth - 16) * (1.6 / 2.6) : rootWidth) - 36);
+  const weeks = Math.max(10, Math.min(53, Math.floor((available + gap) / (cell + gap))));
   const grid = el("div", "activity-grid");
   grid.setAttribute("role", "img");
   grid.setAttribute("aria-label", `Daily activity over the last ${weeks} weeks`);
@@ -494,8 +503,31 @@ function renderInsights(items: Item[]) {
     }
   }
   activity.append(head, grid);
-  root.append(lead, bests, activity);
+
+  // When in the day: share of dictations per hour.
+  const rhythm = el("section", "insight-hours");
+  rhythm.append(el("h3", "subsection-title", "When you dictate"));
+  const bars = el("div", "hour-bars");
+  bars.setAttribute("role", "img");
+  bars.setAttribute("aria-label", `Most dictation happens around ${hourLabel(busiest)}`);
+  const top = Math.max(1, ...hours);
+  hours.forEach((count, h) => {
+    const bar = el("span", "hour-bar" + (h === busiest ? " peak" : ""));
+    bar.style.setProperty("--h", String(count / top));
+    bar.title = `${hourLabel(h)}: ${count} dictation${count === 1 ? "" : "s"}`;
+    bars.appendChild(bar);
+  });
+  const axis = el("div", "hour-axis");
+  ["12 am", "6 am", "12 pm", "6 pm", ""].forEach((label) => axis.appendChild(el("span", "", label)));
+  rhythm.append(bars, axis);
+
+  const row = el("div", "insight-row");
+  row.append(activity, rhythm);
+  root.append(lead, bests, row);
 }
+
+let lastInsightItems: Item[] = [];
+let insightWidth = 0;
 
 // ── Startup ───────────────────────────────────────────────────────────────
 
@@ -518,9 +550,15 @@ function init() {
   window.addEventListener("onyx:history", (e) => {
     const items = ((e as CustomEvent<{ items: Item[] }>).detail?.items) || [];
     renderHome(items);
+    lastInsightItems = items;
     renderInsights(items);
     renderIcons();
   });
+  const insights = document.getElementById("insights-root");
+  if (insights) new ResizeObserver(() => {
+    const w = Math.round(insights.clientWidth / 40);
+    if (w && w !== insightWidth && lastInsightItems.length) { insightWidth = w; renderInsights(lastInsightItems); renderIcons(insights); }
+  }).observe(insights);
   window.addEventListener("onyx:history-select", (e) => renderDetail((e as CustomEvent<Item | null>).detail));
 }
 
