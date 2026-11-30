@@ -1906,7 +1906,6 @@ listen<boolean>("write-mode-state", (event) => { writeActive = event.payload; })
 // Label reflecting the true recording state, so the transient mic notice can
 // restore to it instead of blindly resetting to "Ready" mid-recording.
 let recordingLabel = "Ready";
-let localPreparationPending = false;
 let preparationPollPending = false;
 async function refreshLocalPreparation() {
   if (!currentSettings || preparationPollPending || currentRecordingState !== "Ready") return;
@@ -1916,7 +1915,6 @@ async function refreshLocalPreparation() {
     const status = await invoke<{ preparing: boolean; gpuRecovery: boolean; device: { backend: string; name: string; streaming: boolean; gpu: boolean } | null }>("get_local_model_status");
     const pending = status.preparing;
     if (engine !== currentSettings.engine || currentRecordingState !== "Ready") return;
-    localPreparationPending = pending;
     const note = document.getElementById("engine-device-note");
     if (note) {
       if (engine === "cloud") note.textContent = "Cloud · Groq";
@@ -1925,11 +1923,11 @@ async function refreshLocalPreparation() {
         const gpu = status.device.gpu;
         const name = status.device.name.trim().replace("GeForce ", "").replace(" Laptop GPU", "").replace(" Graphics", "");
         note.textContent = gpu ? `GPU · ${name}${status.device.streaming ? " · Streaming" : ""}` : status.gpuRecovery ? "CPU · GPU recovery" : "CPU";
-      } else note.textContent = pending ? "Preparing local model…" : "Automatic GPU / CPU";
+      } else note.textContent = pending ? "Loading model · you can dictate now" : "Automatic GPU / CPU";
     }
-    recordingLabel = pending ? "Preparing model…" : "Ready";
-    statusDot.className = pending ? "transcribing" : "ready";
-    statusIndicator.className = pending ? "transcribing" : "ready";
+    recordingLabel = "Ready";
+    statusDot.className = "ready";
+    statusIndicator.className = "ready";
     if (micNoticeTimer === undefined) statusText.textContent = recordingLabel;
   } catch { /* Recording-state events remain authoritative if the bridge reloads. */ }
   finally { preparationPollPending = false; }
@@ -1970,9 +1968,9 @@ listen<string>("recording-state", (event) => {
     statusIndicator.classList.add("transcribing");
     recordingLabel = writeActive ? "Write Mode: processing edit..." : "Transcribing...";
   } else {
-    statusDot.classList.add(localPreparationPending ? "transcribing" : "ready");
-    statusIndicator.classList.add(localPreparationPending ? "transcribing" : "ready");
-    recordingLabel = localPreparationPending ? "Preparing model…" : "Ready";
+    statusDot.classList.add("ready");
+    statusIndicator.classList.add("ready");
+    recordingLabel = "Ready";
   }
   statusText.textContent = recordingLabel;
 });

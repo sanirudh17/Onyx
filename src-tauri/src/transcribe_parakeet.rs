@@ -68,7 +68,7 @@ fn gguf_artifact(directory: &Path) -> Option<crate::gguf_asr::Artifact> {
     ["unified-en", "v3-gguf", "v2-gguf"].into_iter().find(|v| directory.file_name().is_some_and(|name| name == model_dir_name(v)))
         .and_then(crate::gguf_asr::parakeet_artifact)
 }
-fn is_gguf(directory: &Path) -> bool { gguf_artifact(directory).is_some() }
+pub fn is_gguf(directory: &Path) -> bool { gguf_artifact(directory).is_some() }
 
 fn cpu_threads(available: usize) -> usize {
     // On the six-core reference machine, six threads shortened the 20-second

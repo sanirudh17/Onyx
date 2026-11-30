@@ -572,7 +572,11 @@ impl Recorder {
         // Preserve failed dictations before clearing capture memory. Write Mode
         // commands remain ephemeral; normal recovery is bounded and local only.
         let mut recovery_failed = false;
-        if transcribe_result.is_err() && write_session.is_none() {
+        let missing_model = transcribe_result.as_ref().err().is_some_and(|e| is_missing_model_error(e));
+        if missing_model {
+            notify_user(app, "The selected speech model isn't downloaded. Open Engine settings to download it, or choose another engine.");
+        }
+        if transcribe_result.is_err() && write_session.is_none() && !missing_model {
             let prepared = if wav_requested { Ok(()) } else {
                 self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app)).map(|_| ())
             };
@@ -1093,6 +1097,40 @@ impl Recorder {
 /// child window class). Such dictation gets the literal-transcription AI prompt (commands
 /// typed back verbatim, spoken symbols converted) instead of the general Developer
 /// restyle. Pure.
+/// Why the selected engine cannot run, before any audio is recorded: a model
+/// that was never downloaded is a setup step, not a recognition failure.
+pub fn engine_not_ready(settings: &Settings, app_dir: &std::path::Path) -> Option<String> {
+    let missing = |name: &str| Some(format!(
+        "{name} isn't downloaded yet. Open Engine settings to download it, or choose another engine."));
+    match settings.engine.as_str() {
+        "local" => {
+            let path = app_dir.join(transcribe_local::model_filename(&settings.whisper_model));
+            (!path.is_file()).then(|| missing("The Whisper model")).flatten()
+        }
+        "parakeet" => {
+            let dir = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));
+            (!transcribe_parakeet::model_files_present(&dir)).then(|| missing("The Parakeet model")).flatten()
+        }
+        "cohere" => {
+            let dir = app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model));
+            (!crate::transcribe_cohere::model_files_present(&dir)).then(|| missing("Cohere Transcribe")).flatten()
+        }
+        "cloud" => settings.groq_api_key.trim().is_empty()
+            .then(|| "Cloud transcription needs a Groq API key. Add it in Engine settings, or choose a local engine.".to_string()),
+        _ => None,
+    }
+}
+
+/// A transcription error that means "no model on disk" rather than "audio
+/// could not be recognized".
+fn is_missing_model_error(error: &str) -> bool {
+    let e = error.to_lowercase();
+    e.contains("model not found") || e.contains("download the selected speech model")
+        || e.contains("download cohere transcribe") || e.contains("please download a model")
+}
+
+pub fn notify(app: &AppHandle, message: &str) { notify_user(app, message); }
+
 fn is_terminal_focus(
     category: &crate::context_detector::ContextCategory,
     process_name: &str,
@@ -1319,6 +1357,23 @@ pub fn apply_session_override(base: &Settings, session_override: Option<String>)
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn missing_models_are_a_setup_message_not_a_recognition_failure() {
+        let dir = std::env::temp_dir().join("onyx-missing-model-test");
+        let _ = std::fs::create_dir_all(&dir);
+        for engine in ["local", "parakeet", "cohere"] {
+            let settings = Settings { engine: engine.into(), ..Settings::default() };
+            let message = engine_not_ready(&settings, &dir).expect(engine);
+            assert!(message.contains("isn't downloaded yet") && message.contains("Engine settings"), "{message}");
+        }
+        let cloud = Settings { engine: "cloud".into(), groq_api_key: String::new(), ..Settings::default() };
+        assert!(engine_not_ready(&cloud, &dir).unwrap().contains("Groq API key"));
+        assert!(is_missing_model_error("Whisper model not found. Please download a model first."));
+        assert!(is_missing_model_error("Download Cohere Transcribe in Engine settings first."));
+        assert!(is_missing_model_error("Download the selected speech model in Engine settings first."));
+        assert!(!is_missing_model_error("Local speech recognition failed: decode error"));
+    }
+
 
     use super::*;
 

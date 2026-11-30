@@ -83,7 +83,7 @@ pub fn request_prewarm(directory: &Path) {
             let mut state = WARM_REQUESTS.lock().unwrap();
             match state.next() {
                 Some(path) => path,
-                None => return,
+                None => { drop(state); preload_companion(); return; }
             }
         };
         if let Err(error) = prepare(&next, true) { eprintln!("[Onyx] Local preparation: {error}"); }
@@ -110,9 +110,11 @@ fn standby_allowed(total: u64, free: u64, incoming: u64) -> bool {
     // desktop): when weights do not fit, Vulkan places them in system memory
     // and a 2.4 GB model like Cohere becomes several times slower.
     total >= 5 * 1024 * 1024 * 1024 && incoming > 0
-        && free >= incoming.saturating_add(incoming / 2).saturating_add(1024 * 1024 * 1024)
+        && free >= incoming.saturating_add(1024 * 1024 * 1024)
 }
-fn standby_age_ok(age: std::time::Duration) -> bool { age < std::time::Duration::from_secs(180) }
+/// The standby model follows the same idle limit as the active one, so
+/// switching between Parakeet and Cohere stays instant all session.
+fn standby_age_ok(age: std::time::Duration) -> bool { age < std::time::Duration::from_secs(30 * 60) }
 static PREPARING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 struct Preparation;
 impl Drop for Preparation {
@@ -137,8 +139,9 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
         if !force_cpu && standby.as_ref().is_some_and(|(m, since)| m.path == path && standby_age_ok(since.elapsed())) {
             let (ready, _) = standby.take().unwrap();
             *standby = cache.take().map(|old| (old, std::time::Instant::now()));
+            if ready.warmed { *WARM_READY.lock().unwrap() = Some(path.to_path_buf()); }
             *cache = Some(ready);
-            println!("[Onyx] Reused prepared local model from brief standby");
+            println!("[Onyx] Switched to the preloaded local model");
             return Ok(cache.as_ref().unwrap().model.clone());
         }
         // Retain at most one previous model, with measured headroom for the new
@@ -209,6 +212,16 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
     let mut cache = MODEL.lock().map_err(|_| "Local model cache unavailable")?;
     if let Some(loaded) = cache.as_mut().filter(|m| m.path == path
         && (!m.warmed || m.last_run.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(60)))) {
+        if warm_model(loaded, selection)? {
+            *WARM_READY.lock().unwrap() = Some(path.to_path_buf());
+        }
+    }
+    Ok(())
+}
+
+/// Returns false when the selection changed mid-way and warming stopped early.
+fn warm_model(loaded: &mut CachedModel, selection: Option<&Path>) -> Result<bool, String> {
+    {
         let started = std::time::Instant::now();
         let _gpu_guard = if matches!(loaded.device_type, DeviceType::Gpu | DeviceType::Igpu) { Some(crate::gpu_guard::Guard::begin()?) } else { None };
         // Touch weights and compile the actual inference graph in the background,
@@ -228,7 +241,7 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
             && loaded.model.arch().contains("cohere") && std::env::var("TYPR_SHORT_WARMUP").is_err();
         let lengths: &[usize] = if long_first { &[24_000, 400_000] } else { &[24_000] };
         for &samples in lengths {
-            if selection.is_some_and(|dir| !still_selected(dir)) { return Ok(()); }
+            if selection.is_some_and(|dir| !still_selected(dir)) { return Ok(false); }
             session.run(&vec![0.0; samples], &RunOptions::default())
                 .map_err(|e| format!("Could not warm the local decoder: {e}"))?;
         }
@@ -245,10 +258,54 @@ fn warm_cached(path: &Path, selection: Option<&Path>) -> Result<(), String> {
         }
         loaded.warmed = true;
         loaded.last_run = Some(std::time::Instant::now());
-        *WARM_READY.lock().unwrap() = Some(path.to_path_buf());
         println!("[Onyx] Local inference graph warmed in {}ms", started.elapsed().as_millis());
     }
-    Ok(())
+    Ok(true)
+}
+
+/// The other downloaded local model (Parakeet <-> Cohere). After the selected
+/// model is ready it is loaded and warmed into standby when GPU memory allows,
+/// so switching engines is instant instead of a multi-second reload.
+static COMPANION: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn set_companion(directory: Option<PathBuf>) {
+    *COMPANION.lock().unwrap() = directory;
+}
+
+fn preload_companion() {
+    let Some(directory) = COMPANION.lock().unwrap().clone() else { return };
+    let path = directory.join("model.gguf");
+    if !path.is_file() { return; }
+    {
+        let Ok(cache) = MODEL.try_lock() else { return };
+        let Some(active) = cache.as_ref() else { return };
+        if active.path == path || active.device_type != DeviceType::Gpu || !active.warmed { return; }
+        let Ok(standby) = STANDBY.try_lock() else { return };
+        if standby.as_ref().is_some_and(|(m, _)| m.path == path) { return; }
+        let incoming = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        if !active.model.device().is_ok_and(|d| standby_allowed(d.memory_total, d.memory_free, incoming)) {
+            println!("[Onyx] Not preloading the other local model: not enough free GPU memory");
+            return;
+        }
+    }
+    let Ok(backend) = crate::gpu_guard::preferred_backend() else { return };
+    if backend == Backend::Cpu { return; }
+    let started = std::time::Instant::now();
+    let attempt = || Model::load_with(&path, &ModelOptions { backend, ..Default::default() }).map_err(|e| e.to_string());
+    let model = match if backend == Backend::Auto { crate::gpu_guard::guarded(attempt) } else { attempt() } {
+        Ok(model) => model,
+        Err(error) => { eprintln!("[Onyx] Preloading the other local model failed: {error}"); return; }
+    };
+    let Ok(device) = model.device() else { return };
+    if device.device_type != DeviceType::Gpu { return; }
+    let mut companion = CachedModel { path: path.clone(), model, warmed: false, stream_ready: false, device_type: device.device_type, last_run: None };
+    if let Err(error) = warm_model(&mut companion, None) { eprintln!("[Onyx] Preloading the other local model failed: {error}"); return; }
+    // Install only if it is still wanted and the user has not switched to it meanwhile.
+    if COMPANION.lock().unwrap().as_deref() != Some(directory.as_path()) { return; }
+    let (Ok(cache), Ok(mut standby)) = (MODEL.lock(), STANDBY.lock()) else { return };
+    if cache.as_ref().is_some_and(|m| m.path == path) || standby.is_some() { return; }
+    *standby = Some((companion, std::time::Instant::now()));
+    println!("[Onyx] Preloaded the other local model in {}ms; switching is instant", started.elapsed().as_millis());
 }
 
 pub fn release() {
@@ -324,7 +381,7 @@ pub fn try_release_active() {
 pub fn reap_standby() {
     if let Ok(mut standby) = STANDBY.try_lock() {
         if standby.as_ref().is_some_and(|(model, since)| !standby_age_ok(since.elapsed())
-            || model.model.device().is_ok_and(|device| device.memory_free > 0 && device.memory_free < 512 * 1024 * 1024)) {
+            || model.model.device().is_ok_and(|device| device.memory_free > 0 && device.memory_free < 256 * 1024 * 1024)) {
             *standby = None;
         }
     }
@@ -560,6 +617,8 @@ impl Drop for BufferedLive {
     }
 }
 
+static KEEP_AWAKE_SILENCE: [f32; 4_000] = [0.0; 4_000];
+
 fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio::AudioRecorder>>, source_rate: u32,
     vocabulary: &[String], finish: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<BufferedResult, String> {
@@ -578,6 +637,12 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
     let mut parts = Vec::new();
     let mut cursor = 0;
     let mut completed = 0;
+    // A laptop GPU left idle for a second or two drops into a low-power state;
+    // the final chunk then paid 2-6 s to wake it (measured: Cohere 10 s clip,
+    // 3.2 s after an idle capture vs 0.5 s warm). A tiny pass keeps it awake.
+    let keep_awake = matches!(device.device_type, DeviceType::Gpu | DeviceType::Igpu)
+        && std::env::var("TYPR_NO_GPU_KEEPAWAKE").is_err();
+    let mut last_gpu = std::time::Instant::now();
     loop {
         if cancel.load(Ordering::Acquire) { return Err("Buffered recognition cancelled".into()); }
         // Read the stop flag BEFORE the snapshot so the final read includes
@@ -607,12 +672,17 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
             println!("[Onyx] Buffered chunk {:.1}s decoded in {}ms (final={finishing})", audio.len() as f32 / 16_000.0, chunk_started.elapsed().as_millis());
             parts.push((part, overlaps));
             if !finishing { completed += 1; }
+            last_gpu = std::time::Instant::now();
         }
         if finishing {
             if samples.is_empty() { return Err("No audio captured".into()); }
             let text = merge_tolerant(parts)?;
             note_run(&directory.join("model.gguf"));
             return Ok(BufferedResult { text, completed_chunks: completed, raw_samples: cursor, tail_ms: 0 });
+        }
+        if keep_awake && last_gpu.elapsed() >= std::time::Duration::from_millis(800) {
+            let _ = session.run(&KEEP_AWAKE_SILENCE, &RunOptions::default());
+            last_gpu = std::time::Instant::now();
         }
         std::thread::park_timeout(std::time::Duration::from_millis(150));
     }
@@ -688,6 +758,43 @@ mod tests {
         let started = std::time::Instant::now();
         let text = rt.block_on(transcribe(&dir, &wav)).unwrap();
         println!("first batch after prewarm {}ms: {}", started.elapsed().as_millis(), text.chars().take(80).collect::<String>());
+    }
+    /// ONYX_PARAKEET_DIR ONYX_GGUF_DIR ONYX_TEST_WAV: app-like switch, Parakeet then Cohere.
+    #[test]
+    #[ignore]
+    fn live_switch_then_first_dictation() {
+        let parakeet = PathBuf::from(std::env::var("ONYX_PARAKEET_DIR").unwrap());
+        let cohere = PathBuf::from(std::env::var("ONYX_GGUF_DIR").unwrap());
+        let wav = PathBuf::from(std::env::var("ONYX_TEST_WAV").unwrap());
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let free = || MODEL.lock().unwrap().as_ref().and_then(|m| m.model.device().ok()).map(|d| d.memory_free >> 20);
+        set_companion(Some(cohere.clone()));
+        let t = std::time::Instant::now();
+        request_prewarm(&parakeet);
+        while STANDBY.lock().unwrap().is_none() && t.elapsed().as_secs() < 60 { std::thread::sleep(std::time::Duration::from_millis(100)); }
+        println!("parakeet ready + cohere preloaded {}ms, free {:?} MiB", t.elapsed().as_millis(), free());
+        set_companion(Some(parakeet.clone()));
+        let t = std::time::Instant::now(); prepare(&cohere, false).unwrap();
+        println!("switch to cohere {}ms (parakeet kept: {})", t.elapsed().as_millis(), STANDBY.lock().unwrap().is_some());
+        let samples: Vec<f32> = hound::WavReader::open(&wav).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect();
+        let idle: u64 = std::env::var("ONYX_IDLE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        std::thread::sleep(std::time::Duration::from_secs(idle));
+        for round in 0..3 {
+            let mut recorder = crate::audio::AudioRecorder::new();
+            recorder.set_source_format_for_test(16_000, 1);
+            let recorder = std::sync::Arc::new(Mutex::new(recorder));
+            let live = BufferedLive::start(&cohere, recorder.clone(), Vec::new()).unwrap();
+            for block in samples.chunks(1_600) {
+                recorder.lock().unwrap().push_raw_samples_for_test(block);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            let expected = recorder.lock().unwrap().raw_sample_count();
+            let t = std::time::Instant::now();
+            let out = live.finish(expected).unwrap();
+            println!("cohere buffered dictation {round}: tail {}ms (finish {}ms) -> {}", out.tail_ms, t.elapsed().as_millis(), out.text.chars().take(50).collect::<String>());
+        }
+        let t = std::time::Instant::now(); prepare(&parakeet, false).unwrap();
+        println!("switch back to parakeet {}ms", t.elapsed().as_millis());
     }
     /// ONYX_GGUF_DIR ONYX_WARM_WAV ONYX_TEST_WAV: first real dictation after a speech warm-up.
     #[test]
@@ -769,14 +876,16 @@ mod tests {
     fn standby_requires_known_large_gpu_and_free_headroom() {
         const GIB: u64 = 1024 * 1024 * 1024;
         assert!(standby_allowed(6 * GIB, 4 * GIB + GIB / 2, 2 * GIB - GIB / 2));
-        assert!(!standby_allowed(6 * GIB, 3 * GIB, 2 * GIB));
+        assert!(!standby_allowed(6 * GIB, 2 * GIB + GIB / 2, 2 * GIB));
+        // Measured: Parakeet loaded leaves ~4.3 GiB; Cohere (2.25 GiB) fits.
+        assert!(standby_allowed(5920 << 20, 4441 << 20, 2_410_655_232));
         assert!(standby_allowed(6 * GIB - 3 * 1024 * 1024, 5 * GIB, GIB));
         assert!(!standby_allowed(4 * GIB, 4 * GIB, GIB));
         assert!(!standby_allowed(6 * GIB, GIB, GIB));
         assert!(!standby_allowed(0, 0, 0));
         assert!(!standby_allowed(u64::MAX, u64::MAX - 1, u64::MAX));
-        assert!(standby_age_ok(std::time::Duration::from_secs(179)));
-        assert!(!standby_age_ok(std::time::Duration::from_secs(180)));
+        assert!(standby_age_ok(std::time::Duration::from_secs(29 * 60)));
+        assert!(!standby_age_ok(std::time::Duration::from_secs(30 * 60)));
     }
     #[test]
     fn idle_policy_balances_gpu_residency_and_memory() {

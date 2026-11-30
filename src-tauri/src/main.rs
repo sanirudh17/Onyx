@@ -619,6 +619,7 @@ async fn save_settings(
         }
 
         // Warm the engine we switched TO, so the first dictation isn't stalled by a cold load.
+        typr_lib::gguf_asr::set_companion(companion_model(&settings_clone, &app_dir_clone));
         match settings_clone.engine.as_str() {
             "local" => {
                 if engine_changed || model_changed || acceleration_changed {
@@ -975,6 +976,18 @@ fn get_recording_state(state: State<AppState>) -> RecordingState {
     state.recorder.get_state()
 }
 
+/// The other downloaded GPU model, preloaded so Parakeet <-> Cohere switches are instant.
+fn companion_model(settings: &Settings, app_dir: &std::path::Path) -> Option<PathBuf> {
+    let cohere = app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
+    let parakeet = app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
+    match settings.engine.as_str() {
+        "parakeet" if typr_lib::transcribe_cohere::model_files_present(&cohere) => Some(cohere),
+        "cohere" if typr_lib::transcribe_parakeet::is_gguf(&parakeet)
+            && typr_lib::transcribe_parakeet::model_files_present(&parakeet) => Some(parakeet),
+        _ => None,
+    }
+}
+
 #[tauri::command]
 fn is_local_model_preparing(state: State<AppState>) -> bool {
     let settings = state.settings.lock().unwrap().clone();
@@ -1293,6 +1306,10 @@ async fn do_toggle_recording(
             let session_override = profile_override_for(state, source);
             prewarm_local(app);
             let settings = state.settings.lock().unwrap().clone();
+            if let Some(message) = typr_lib::recorder::engine_not_ready(&settings, &state.app_dir) {
+                typr_lib::recorder::notify(app, &message);
+                return Err(message);
+            }
             let mic = settings.microphone.clone();
             let cohere_dir = state
                 .app_dir
@@ -1746,12 +1763,14 @@ fn main() {
                         eprintln!("[Onyx] Failed to pre-start local Whisper HTTP server on startup: {}", e);
                     }
                 } else if settings.engine == "parakeet" {
+                    typr_lib::gguf_asr::set_companion(companion_model(&settings, &state_clone.app_dir));
                     // Same reasoning as the Whisper pre-start: load the Parakeet model now so the
                     // first dictation isn't stalled ~4-6s by a cold build. Blocking/CPU-bound.
                     let model_dir = state_clone.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
                     println!("[Onyx] Pre-warming Parakeet model on startup: {:?}", model_dir);
                     typr_lib::gguf_asr::request_prewarm(&model_dir);
                 } else if settings.engine == "cohere" {
+                    typr_lib::gguf_asr::set_companion(companion_model(&settings, &state_clone.app_dir));
                     let model_dir = state_clone.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
                     println!("[Onyx] Pre-warming Cohere model on startup: {:?}", model_dir);
                     typr_lib::gguf_asr::request_prewarm(&model_dir);
@@ -1836,6 +1855,10 @@ fn main() {
                                         let session_override = profile_override_for(state.inner(), hotkey_event.source);
                                         prewarm_local(&rx_handle);
                                         let settings = state.settings.lock().unwrap().clone();
+                                        if let Some(message) = typr_lib::recorder::engine_not_ready(&settings, &state.app_dir) {
+                                            typr_lib::recorder::notify(&rx_handle, &message);
+                                            continue;
+                                        }
                                         let mic = settings.microphone.clone();
                                         let cohere_dir = state
                                             .app_dir
