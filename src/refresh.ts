@@ -6,7 +6,7 @@ import {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon,
 } from "@hugeicons/core-free-icons";
 
 type IconNode = [string, Record<string, string | number>][];
@@ -14,7 +14,7 @@ const ICONS = {
   Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon,
 } as unknown as Record<string, IconNode>;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -85,10 +85,35 @@ function placeThumb(group: HTMLElement) {
   thumb.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
 }
 
+/** The engine choice as cards: name, where it runs, and a glyph. */
+function initEngineCards() {
+  const group = document.getElementById("engine-local")?.parentElement;
+  if (!group || group.classList.contains("engine-cards")) return;
+  group.classList.add("engine-cards");
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-label", "Transcription engine");
+  const meta: Record<string, [string, string]> = {
+    "engine-local": ["LaptopIcon", "On this PC · CPU · many languages"],
+    "engine-parakeet": ["AudioWave01Icon", "On this PC · GPU · live streaming"],
+    "engine-cohere": ["CpuIcon", "On this PC · GPU"],
+    "engine-cloud": ["CloudIcon", "Groq cloud · needs an API key"],
+  };
+  group.querySelectorAll<HTMLButtonElement>(".toggle-btn").forEach((button) => {
+    const [glyph, where] = meta[button.id] || ["CpuIcon", ""];
+    const name = (button.textContent || "").replace(/^Local /, "").trim();
+    const mark = el("span", "engine-card-icon"); mark.appendChild(icon(glyph, 16));
+    button.replaceChildren(mark, el("span", "engine-card-name", name), el("span", "engine-card-where", where));
+    button.setAttribute("role", "radio");
+    const sync = () => button.setAttribute("aria-checked", String(button.classList.contains("active")));
+    sync();
+    new MutationObserver(sync).observe(button, { attributes: true, attributeFilter: ["class"] });
+  });
+}
+
 function initSegmented() {
   const resize = new ResizeObserver((entries) => entries.forEach((e) => placeThumb(e.target as HTMLElement)));
   document.querySelectorAll<HTMLElement>(".toggle-group").forEach((group) => {
-    if (group.querySelector(":scope > .seg-thumb")) return;
+    if (group.classList.contains("engine-cards") || group.querySelector(":scope > .seg-thumb")) return;
     const thumb = el("span", "seg-thumb");
     thumb.setAttribute("aria-hidden", "true");
     group.prepend(thumb);
@@ -320,7 +345,7 @@ function renderHome(items: Item[]) {
   if (!list) return;
   list.replaceChildren();
   if (items.length === 0) { list.appendChild(el("p", "empty-note", "Your dictations will appear here.")); return; }
-  for (const item of items.slice(0, 5)) {
+  for (const item of items.slice(0, 30)) {
     const row = el("div", "recent-row");
     const text = el("p", "recent-text", item.text);
     const meta = el("span", "recent-time", relativeTime(item.timestamp));
@@ -478,30 +503,45 @@ function renderInsights(items: Item[]) {
     return best;
   })();
   head.append(el("h3", "subsection-title", `${streakOf(items)} day streak`), el("span", "activity-meta", `Longest ${longest} days`));
-  const cell = 14, gap = 3;
-  const rootWidth = root.clientWidth || 800;
-  const available = Math.max(200, (rootWidth >= 1100 ? (rootWidth - 16) * (1.6 / 2.6) : rootWidth) - 36);
-  const weeks = Math.max(10, Math.min(53, Math.floor((available + gap) / (cell + gap))));
   const grid = el("div", "activity-grid");
   grid.setAttribute("role", "img");
-  grid.setAttribute("aria-label", `Daily activity over the last ${weeks} weeks`);
-  const start = new Date(); start.setHours(0, 0, 0, 0);
-  start.setDate(start.getDate() - start.getDay() - (weeks - 1) * 7);
   const peak = Math.max(1, ...[...perDay.values()].map((d) => d.words));
-  for (let w = 0; w < weeks; w++) {
-    for (let d = 0; d < 7; d++) {
-      const day = new Date(start); day.setDate(start.getDate() + w * 7 + d);
-      const cell = el("span", "activity-cell");
-      const stats = perDay.get(dayKey(day));
-      if (day > new Date()) cell.classList.add("future");
-      else if (stats) {
-        cell.style.setProperty("--level", String(0.25 + 0.75 * Math.sqrt(stats.words / peak)));
-        cell.classList.add("active");
+  /** Fill the grid with square days sized to the card: as many weeks as fit. */
+  const fillGrid = (cell: number, weeks: number) => {
+    const gap = Math.max(3, Math.round(cell * 0.2));
+    grid.style.gridTemplateRows = `repeat(7, ${cell}px)`;
+    grid.style.gridAutoColumns = `${cell}px`;
+    grid.style.gap = `${gap}px`;
+    grid.setAttribute("aria-label", `Daily activity over the last ${weeks} weeks`);
+    grid.replaceChildren();
+    const start = new Date(); start.setHours(0, 0, 0, 0);
+    start.setDate(start.getDate() - start.getDay() - (weeks - 1) * 7);
+    for (let w = 0; w < weeks; w++) {
+      for (let d = 0; d < 7; d++) {
+        const day = new Date(start); day.setDate(start.getDate() + w * 7 + d);
+        const square = el("span", "activity-cell");
+        const stats = perDay.get(dayKey(day));
+        if (day > new Date()) square.classList.add("future");
+        else if (stats) {
+          square.style.setProperty("--level", String(0.25 + 0.75 * Math.sqrt(stats.words / peak)));
+          square.classList.add("active");
+        }
+        square.title = `${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}: ${stats ? `${stats.words.toLocaleString()} words` : "no dictation"}`;
+        grid.appendChild(square);
       }
-      cell.title = `${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}: ${stats ? `${stats.words.toLocaleString()} words` : "no dictation"}`;
-      grid.appendChild(cell);
     }
-  }
+  };
+  fillGrid(14, 20);
+  // Once laid out, size the squares to the card's real width and height.
+  requestAnimationFrame(() => {
+    const boxW = grid.parentElement?.clientWidth || 0, boxH = grid.parentElement?.clientHeight || 0;
+    if (!boxW || !boxH) return;
+    const innerW = boxW - 32, innerH = boxH - 64;
+    const cell = Math.max(10, Math.min(22, Math.floor((innerH - 6 * 4) / 7)));
+    const gap = Math.max(3, Math.round(cell * 0.2));
+    const weeks = Math.max(8, Math.min(53, Math.floor((innerW + gap) / (cell + gap))));
+    fillGrid(cell, weeks);
+  });
   activity.append(head, grid);
 
   // When in the day: share of dictations per hour.
@@ -533,6 +573,7 @@ let insightWidth = 0;
 
 function init() {
   renderIcons();
+  initEngineCards();
   initSegmented();
   const title = document.getElementById("home-title");
   if (title) title.textContent = greeting();
