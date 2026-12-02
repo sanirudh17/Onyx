@@ -10,7 +10,6 @@ use crate::commands;
 use crate::dictionary::Dictionary;
 use crate::paste::paste_text;
 use crate::settings::Settings;
-use crate::transcribe_local;
 use crate::transcribe_groq;
 use crate::transcribe_parakeet;
 
@@ -25,6 +24,39 @@ fn update_overlay(app: &AppHandle, state: &RecordingState, show_pill: bool) {
     crate::overlay::update_overlay(app, state, show_pill);
 }
 
+/// Hotkey presses shorter than this that carry no speech are treated as
+/// accidental and close quietly. Longer silent captures still warn, since
+/// they can mean a muted or wrong microphone.
+const ACCIDENTAL_PRESS_SECS: f32 = 2.0;
+
+/// A capture rejected for having no speech (or being too short) that was
+/// itself brief: a stray hotkey press, not a dictation that failed.
+fn is_accidental_press(error: &str, captured_secs: f32) -> bool {
+    error == "Audio too short" || (error == "Audio was silent" && captured_secs < ACCIDENTAL_PRESS_SECS)
+}
+
+/// The speech model found no words at all in a brief capture: typically a
+/// key click or breath that got past the speech detector after a stray press.
+fn is_unrecognized_stray(error: &str, duration_secs: f32) -> bool {
+    error.contains("could not recognize this recording") && duration_secs < ACCIDENTAL_PRESS_SECS
+}
+
+#[cfg(test)]
+mod accidental_press_tests {
+    use super::*;
+    #[test]
+    fn brief_empty_presses_close_quietly_and_real_problems_still_warn() {
+        assert!(is_accidental_press("Audio too short", 0.2));
+        assert!(is_accidental_press("Audio was silent", 1.4));
+        assert!(!is_accidental_press("Audio was silent", 6.0), "long silence can mean a muted mic");
+        assert!(!is_accidental_press("No audio captured", 0.5), "a dead mic always warns");
+        let unclear = "The local model could not recognize this recording; it was kept so you can retry.";
+        assert!(is_unrecognized_stray(unclear, 1.39));
+        assert!(!is_unrecognized_stray(unclear, 8.0), "a real dictation keeps its recovery copy");
+        assert!(!is_unrecognized_stray("Parakeet finish task failed: join error", 1.0));
+    }
+}
+
 /// Report a dictation failure to the user. The in-app toast lives in the MAIN window,
 /// which is hidden while dictating from the tray (background mode) — the user saw
 /// nothing and only found the log line later. So every failure message is also sent as
@@ -35,6 +67,7 @@ fn update_overlay(app: &AppHandle, state: &RecordingState, show_pill: bool) {
 /// (STATUS_ENTRYPOINT_NOT_FOUND; bisected out 2026-10-06). The plugin stays owned by
 /// the binary (main.rs), the lib only emits the event.
 pub(crate) fn notify_user(app: &AppHandle, message: &str) {
+    crate::sounds::play(crate::sounds::Kind::Error);
     let _ = app.emit("show-toast", message);
     let _ = app.emit("show-notification", message);
 }
@@ -185,6 +218,15 @@ impl Recorder {
         self.reset_ready(app);
     }
 
+    /// Throw away the current capture without transcribing it (a stray tap in
+    /// the hold-or-double-tap shortcut mode). No-op unless recording.
+    pub fn discard_recording(&self, app: &AppHandle) {
+        if self.get_state() != RecordingState::Recording || self.is_write_active() { return; }
+        self.early_observation.lock().unwrap().take();
+        self.gguf_buffered.lock().unwrap().take();
+        self.abort_write_capture(app);
+    }
+
     /// Prevent a hotkey from starting capture during a local-data operation.
     pub fn run_when_idle<T>(&self, operation: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let state = self.state.lock().unwrap();
@@ -203,8 +245,28 @@ impl Recorder {
         self.audio_recorder.lock().unwrap().get_amplitude_ring()
     }
     
+    pub fn get_voice_pitch(&self) -> f32 {
+        self.audio_recorder.lock().unwrap().voice_pitch_hz()
+    }
+
+    pub fn get_input_level(&self) -> f32 {
+        self.audio_recorder.lock().unwrap().input_level_db()
+    }
+
     pub fn get_frequency_bands(&self) -> Vec<f32> {
         self.audio_recorder.lock().unwrap().get_frequency_bands()
+    }
+
+    /// The recording pill's meter in one read: raw input loudness (dBFS),
+    /// the 16 voice bands, then the voice pitch in Hz (0 when unvoiced), so
+    /// each pill frame costs one IPC call.
+    pub fn get_pill_meter(&self) -> Vec<f32> {
+        let recorder = self.audio_recorder.lock().unwrap();
+        let mut meter = Vec::with_capacity(18);
+        meter.push(recorder.input_level_db());
+        meter.extend(recorder.get_frequency_bands());
+        meter.push(recorder.voice_pitch_hz());
+        meter
     }
 
     pub fn start_recording(
@@ -233,17 +295,20 @@ impl Recorder {
                 return Err("Already recording or transcribing".to_string());
             }
 
-            // Eagerly update the UI to eliminate perceived delay
+            // Eagerly update the UI to eliminate perceived delay: the pill and
+            // the start sound go first, before the slower focus lookups below.
             *state = RecordingState::Recording;
+            let _ = app.emit("recording-state", RecordingState::Recording);
+            update_overlay(app, &RecordingState::Recording, true);
+            crate::sounds::play(crate::sounds::Kind::Start);
             // Bind the override to this session while we hold the state lock, so it is set
             // exactly once per recording and paired with the matching stop.
             *self.session_override.lock().unwrap() = session_override;
-            // Snapshot the focused window at the moment of hotkey trigger
+            // Snapshot the focused window at the moment of hotkey trigger (accessibility
+            // calls; can take tens of milliseconds, so after the feedback above).
             let init_fg = crate::context_detector::ForegroundApp::detect();
             let init_class = crate::context_detector::focused_child_class();
             *self.session_context.lock().unwrap() = Some((init_fg, init_class));
-            let _ = app.emit("recording-state", RecordingState::Recording);
-            update_overlay(app, &RecordingState::Recording, true);
         }
 
         // 2. Start audio stream holding the audio recorder lock briefly
@@ -268,6 +333,7 @@ impl Recorder {
                 crate::media_control::restore();
                 let _ = app.emit("recording-state", RecordingState::Ready);
                 update_overlay(app, &RecordingState::Ready, false);
+                crate::sounds::play(crate::sounds::Kind::Error);
                 return Err(e);
             }
         };
@@ -319,12 +385,12 @@ impl Recorder {
         // still speaking, so release only waits for the final chunk.
         if !self.is_write_active() && self.unified_session.lock().unwrap().is_none() {
             let buffered_dir = match engine {
-                "cohere" => cohere_model_dir,
+                "cohere" | "local" => cohere_model_dir,
                 "parakeet" => parakeet_model_dir.filter(|dir| dir.join("model.gguf").is_file()),
                 _ => None,
             };
             if let Some(directory) = buffered_dir {
-                if engine == "cohere" { crate::gguf_asr::request_prewarm(directory); }
+                if engine == "cohere" || engine == "local" { crate::gguf_asr::request_prewarm(directory); }
                 match crate::gguf_asr::BufferedLive::start(directory, self.audio_recorder.clone(), recognition_terms) {
                     Ok(live) => { *self.gguf_buffered.lock().unwrap() = Some(live); }
                     Err(error) => eprintln!("[Onyx] Buffered recognition unavailable; retaining batch path: {error}"),
@@ -362,6 +428,7 @@ impl Recorder {
             *state = RecordingState::Transcribing;
             let _ = app.emit("recording-state", RecordingState::Transcribing);
             update_overlay(app, &RecordingState::Transcribing, true);
+            crate::sounds::play(crate::sounds::Kind::Stop);
             // Speech has ended: resume/unmute other apps while we process.
             crate::media_control::restore();
             (
@@ -398,8 +465,9 @@ impl Recorder {
         let temp_path = app_dir.join(format!("capture-{capture_id}.wav"));
         let parakeet_model_dir = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));
         let cohere_model_dir = app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model));
-        let buffered_dir = if settings.engine == "cohere" { &cohere_model_dir } else { &parakeet_model_dir };
-        let buffered_live = matches!(settings.engine.as_str(), "cohere" | "parakeet") && self.gguf_buffered.lock().unwrap()
+        let whisper_model_dir = crate::whisper_gguf::model_dir(app_dir, &settings.whisper_model);
+        let buffered_dir = match settings.engine.as_str() { "cohere" => &cohere_model_dir, "local" => &whisper_model_dir, _ => &parakeet_model_dir };
+        let buffered_live = matches!(settings.engine.as_str(), "cohere" | "parakeet" | "local") && self.gguf_buffered.lock().unwrap()
             .as_ref().is_some_and(|session| &session.model_dir == buffered_dir);
         let parakeet_live = buffered_live || settings.engine == "parakeet" && (self.parakeet_session.lock().unwrap()
             .as_ref().is_some_and(|session| session.model_dir == parakeet_model_dir)
@@ -469,13 +537,21 @@ impl Recorder {
                 // Capture failures used to die silently (no log line, no toast): a quick
                 // "D"/"hi" tap that falls under the 0.4 s minimum or the silence gate
                 // pasted nothing and left no trace. Log and tell the user instead.
-                crate::debug_log::log(app_dir, &format!("capture failed: {}", e));
-                let toast = match e.as_str() {
-                    "Audio too short" => "That was too short to transcribe — hold the hotkey while you speak.",
-                    "Audio was silent" => "Nothing heard — check your microphone and speak closer to it.",
-                    _ => "No audio captured — check your microphone.",
-                };
-                notify_user(app, toast);
+                let secs = self.audio_recorder.lock().unwrap().captured_secs();
+                if is_accidental_press(&e, secs) {
+                    // A brief tap of the hotkey with nothing said: close the
+                    // pill quietly. Warning (with the error sound) on every
+                    // stray press made Onyx look unreliable.
+                    crate::debug_log::log(app_dir, &format!("capture dismissed: {e} after {secs:.2}s (accidental press)"));
+                } else {
+                    crate::debug_log::log(app_dir, &format!("capture failed: {e} after {secs:.2}s"));
+                    let toast = match e.as_str() {
+                        "Audio too short" => "That was too short to transcribe — hold the hotkey while you speak.",
+                        "Audio was silent" => "Nothing heard — check your microphone and speak closer to it.",
+                        _ => "No audio captured — check your microphone.",
+                    };
+                    notify_user(app, toast);
+                }
                 *self.parakeet_session.lock().unwrap() = None;
                 *self.unified_session.lock().unwrap() = None;
                 *self.gguf_buffered.lock().unwrap() = None;
@@ -498,8 +574,19 @@ impl Recorder {
         let engine_started_at = Instant::now();
         let transcribe_result = match settings.engine.as_str() {
             "local" => {
-                let model_path = app_dir.join(transcribe_local::model_filename(&settings.whisper_model));
-                transcribe_local::transcribe_local(app, &model_path, &temp_path, &prompt).await
+                match self.finish_buffered(&whisper_model_dir, app_dir, capture_id).await {
+                    Some(Ok(text)) => Ok(text),
+                    other => {
+                        if let Some(Err(error)) = other { crate::debug_log::log(app_dir, &format!("Whisper buffered recovery: {error}")); }
+                        async {
+                            if !wav_requested {
+                                wav_requested = true;
+                                self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app))?;
+                            }
+                            crate::whisper_gguf::transcribe(&whisper_model_dir, &settings.whisper_model, &temp_path).await
+                        }.await
+                    }
+                }
             }
             "cloud" => {
                 transcribe_groq::transcribe_groq(&settings.groq_api_key, &temp_path, &prompt, &settings.cloud_model).await
@@ -578,7 +665,16 @@ impl Recorder {
         if missing_model {
             notify_user(app, "The selected speech model isn't downloaded. Open Engine settings to download it, or choose another engine.");
         }
-        if transcribe_result.is_err() && write_session.is_none() && !missing_model {
+        // A short capture in which the model found no words at all (a click
+        // or a breath picked up by a stray hotkey press) is not a failed
+        // dictation: close quietly instead of sounding an error and saving it
+        // for retry. Longer captures keep the recovery path.
+        let stray = transcribe_result.as_ref().err().is_some_and(|e| is_unrecognized_stray(e, duration_secs));
+        if stray {
+            crate::debug_log::log(app_dir, &format!(
+                "capture dismissed: no words recognized in a {duration_secs:.2}s capture (accidental press)"));
+        }
+        if transcribe_result.is_err() && write_session.is_none() && !missing_model && !stray {
             let prepared = if wav_requested { Ok(()) } else {
                 self.audio_recorder.lock().unwrap().save_capture(&temp_path, Some(app)).map(|_| ())
             };
@@ -651,6 +747,8 @@ impl Recorder {
     ) -> Result<String, String> {
         let Finalization { raw_text, playback, duration_secs, capture_id, transcription_started_at,
             session_context, write_session, mut observation, settings, deliver } = job;
+        let app_name = session_context.as_ref().map(|(fg, _)| fg.process_name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string()).unwrap_or_default();
+        let engine_name = engine_label(&settings);
         // Prompt Mode may run on its own provider/model.
         let settings = if settings.ai_profile == "prompt" { settings.for_prompt_mode() } else { settings };
         let settings = &settings;
@@ -762,6 +860,10 @@ impl Recorder {
 
         // Optional Groq LLM cleanup with a profile-specific budget. On off/offline/slow/error we
         // paste the deterministic result instead, so a dictation is never blocked.
+        let mut processing_label = if standalone_snippet.is_some() { "Snippet".to_string() }
+            else if bypass_ai_for_commands { "Voice commands".to_string() }
+            else if settings.ai_enabled { String::new() }
+            else { "Standard cleanup".to_string() };
         let final_text = if let Some(expansion) = &standalone_snippet {
             crate::debug_log::log(app_dir, "standalone snippet -> saved text (skipping AI & prose cleanup)");
             expansion.clone()
@@ -885,6 +987,10 @@ impl Recorder {
                     None
                 }
             };
+            processing_label = if llm.is_some() {
+                format!("{} · {} · {} ms", if settings.ai_profile == "prompt" { "Prompt Mode" } else { "AI cleanup" },
+                    provider_label(&settings.ai_provider), ai_started_at.elapsed().as_millis())
+            } else { "Basic cleanup (AI unavailable)".to_string() };
             if llm.is_none() {
                 // AI-on must not silently look like AI-off when a service or
                 // preservation failure occurs. Preserve the complete dictation
@@ -996,7 +1102,11 @@ impl Recorder {
                 },
                 None=>None,
             };
-            if let Err(error)=history.lock().unwrap().add_item(final_text.clone(),duration_secs,app_dir) {
+            let details = crate::history::ItemDetails {
+                raw_text: Some(raw_text.clone()), app: app_name.clone(), engine: engine_name.clone(),
+                processing: processing_label.clone(), processing_ms: Some(processing_ms as u64),
+            };
+            if let Err(error)=history.lock().unwrap().add_item_detailed(final_text.clone(),duration_secs,details,app_dir) {
                 crate::debug_log::log(app_dir,&format!("History persistence failed: {error}"));
                 notify_user(app,"The transcript is available in History, but could not be saved to disk.");
             }
@@ -1071,8 +1181,8 @@ impl Recorder {
             let raw_text = match settings.engine.as_str() {
                 "parakeet" => transcribe_parakeet::transcribe_with_vocabulary(
                     &app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model)), &audio, &recognition_terms).await?,
-                "local" => transcribe_local::transcribe_local(app,
-                    &app_dir.join(transcribe_local::model_filename(&settings.whisper_model)), &audio, &prompt).await?,
+                "local" => crate::whisper_gguf::transcribe(&crate::whisper_gguf::model_dir(app_dir, &settings.whisper_model),
+                    &settings.whisper_model, &audio).await?,
                 "cloud" => transcribe_groq::transcribe_groq(&settings.groq_api_key, &audio, &prompt, &settings.cloud_model).await?,
                 "cohere" => crate::transcribe_cohere::transcribe_cohere(
                     &app_dir.join(crate::transcribe_cohere::model_dir_name(&settings.cohere_model)), &audio).await?,
@@ -1114,6 +1224,20 @@ impl Recorder {
     }
 }
 
+/// The speech model as shown in History, e.g. "Parakeet Unified English".
+pub fn engine_label(settings: &Settings) -> String {
+    match settings.engine.as_str() {
+        "parakeet" => if settings.parakeet_model == "v3-gguf" { "Parakeet TDT v3" } else { "Parakeet Unified English" }.into(),
+        "cohere" => "Cohere Transcribe".into(),
+        "cloud" => format!("Groq {}", if settings.cloud_model.contains("turbo") { "Whisper Turbo" } else { "Whisper" }),
+        _ => crate::whisper_gguf::label(&settings.whisper_model).into(),
+    }
+}
+
+fn provider_label(provider: &str) -> &'static str {
+    match provider { "local" => "On-device", "gemini" => "Gemini", _ => "Groq" }
+}
+
 /// True when the foreground surface is a terminal inside the Developer context: the Auto
 /// profile resolved Developer AND the surface is a terminal (by process or by focused
 /// child window class). Such dictation gets the literal-transcription AI prompt (commands
@@ -1126,8 +1250,8 @@ pub fn engine_not_ready(settings: &Settings, app_dir: &std::path::Path) -> Optio
         "{name} isn't downloaded yet. Open Engine settings to download it, or choose another engine."));
     match settings.engine.as_str() {
         "local" => {
-            let path = app_dir.join(transcribe_local::model_filename(&settings.whisper_model));
-            (!path.is_file()).then(|| missing("The Whisper model")).flatten()
+            let dir = crate::whisper_gguf::model_dir(app_dir, &settings.whisper_model);
+            (!crate::whisper_gguf::model_files_present(&dir, &settings.whisper_model)).then(|| missing("The Whisper model")).flatten()
         }
         "parakeet" => {
             let dir = app_dir.join(transcribe_parakeet::model_dir_name(&settings.parakeet_model));

@@ -102,6 +102,12 @@ pub struct Settings {
     #[serde(rename="localModel",default="default_local_model")] pub local_model: String,
     /// Ctrl+Alt+V pastes the most recent dictation again (from Hex).
     #[serde(rename="pasteLastEnabled",default="default_true")] pub paste_last_enabled: bool,
+    /// The paste-again shortcut. Empty turns it off.
+    #[serde(rename="pasteLastHotkey",default="default_paste_last_hotkey")] pub paste_last_hotkey: String,
+    /// Interface sound preset (see sounds::PRESETS) or "off".
+    #[serde(rename="soundTheme",default="default_sound_theme")] pub sound_theme: String,
+    /// Interface sound volume, 0-100.
+    #[serde(rename="soundVolume",default="default_sound_volume")] pub sound_volume: u32,
     /// Windows acrylic behind the main window. Off uses the opaque surface.
     #[serde(rename="acrylic",default="default_true")] pub acrylic: bool,
     /// Keep each dictation's audio for History playback (deleted after 7 days).
@@ -113,6 +119,9 @@ pub struct Settings {
     #[serde(rename="writeGeminiModel",default="default_gemini_model")] pub write_gemini_model: String,
 }
 fn default_local_model()->String {"s1-dev".into()}
+fn default_paste_last_hotkey()->String {"CmdOrCtrl+Alt+V".into()}
+fn default_sound_theme()->String {crate::sounds::DEFAULT_PRESET.into()}
+fn default_sound_volume()->u32 {crate::sounds::DEFAULT_VOLUME}
 fn default_media_mode()->String {"pause".into()}
 fn default_prompt_model_mode()->String {"same".into()}
 fn default_ai_editing()->String {"clean".into()}
@@ -175,7 +184,7 @@ impl Default for Settings {
         Self {
             microphone: "default".to_string(),
             engine: "local".to_string(),
-            whisper_model: "large-v3-turbo-q5_0".to_string(),
+            whisper_model: crate::whisper_gguf::DEFAULT.to_string(),
             whisper_acceleration: default_whisper_acceleration(),
             groq_api_key: String::new(),
             recording_mode: "toggle".to_string(),
@@ -219,6 +228,9 @@ impl Default for Settings {
             media_while_dictating: default_media_mode(),
             local_model: default_local_model(),
             paste_last_enabled: true,
+            paste_last_hotkey: default_paste_last_hotkey(),
+            sound_theme: default_sound_theme(),
+            sound_volume: default_sound_volume(),
             acrylic: true,
             keep_recordings: true,
             skip_long_pauses: true,
@@ -313,12 +325,19 @@ impl Settings {
             "v3" | "v3-gguf" => "v3-gguf",
             _ => "unified-en",
         }.into();
-        if crate::transcribe_local::current_model_artifact(&self.whisper_model).is_none() {
-            self.whisper_model = "large-v3-turbo-q5_0".into();
-        }
+        // Whisper runs through the GGUF backend now; old whisper.cpp ids map across.
+        self.whisper_model = crate::whisper_gguf::normalize(&self.whisper_model).into();
         self.local_model_catalog_version = 2;
         if self.write_model.trim().is_empty() { self.write_model = self.ai_model.clone(); }
         if self.whisper_acceleration != "cuda" { self.whisper_acceleration = "cpu".into(); }
+        // The paste-again shortcut is now configurable; an empty shortcut is
+        // "off". Migrate the old on/off switch into it.
+        if !self.paste_last_enabled { self.paste_last_hotkey.clear(); self.paste_last_enabled = true; }
+        if !matches!(self.recording_mode.as_str(), "toggle" | "push-to-talk" | "hold-or-double-tap" | "double-tap") {
+            self.recording_mode = "toggle".into();
+        }
+        self.sound_theme = crate::sounds::normalize_preset(&self.sound_theme).to_string();
+        self.sound_volume = self.sound_volume.min(100);
         self.learn_from_corrections=true;
         self.dictionary_cloud_hints=true;
         self.learning_observation_seconds=self.learning_observation_seconds.clamp(10,60);
@@ -474,11 +493,27 @@ mod tests {
     }
 
     #[test]
+    fn normalize_migrates_paste_last_switch_and_bad_modes() {
+        let mut s = Settings { paste_last_enabled: false, recording_mode: "bogus".into(), sound_theme: "nope".into(), sound_volume: 400, ..Settings::default() };
+        s.normalize_startup();
+        assert!(s.paste_last_enabled);
+        assert!(s.paste_last_hotkey.is_empty());
+        assert_eq!(s.recording_mode, "toggle");
+        assert_eq!(s.sound_theme, crate::sounds::DEFAULT_PRESET);
+        assert_eq!(s.sound_volume, 100);
+        let mut kept = Settings { recording_mode: "double-tap".into(), sound_theme: "off".into(), ..Settings::default() };
+        kept.normalize_startup();
+        assert_eq!(kept.recording_mode, "double-tap");
+        assert_eq!(kept.sound_theme, "off");
+        assert_eq!(kept.paste_last_hotkey, "CmdOrCtrl+Alt+V");
+    }
+
+    #[test]
     fn test_default_settings() {
         let settings = Settings::default();
         assert_eq!(settings.microphone, "default");
         assert_eq!(settings.engine, "local");
-        assert_eq!(settings.whisper_model, "large-v3-turbo-q5_0");
+        assert_eq!(settings.whisper_model, crate::whisper_gguf::DEFAULT);
         assert_eq!(settings.parakeet_model, "unified-en");
         assert_eq!(settings.groq_api_key, "");
         assert_eq!(settings.recording_mode, "toggle");

@@ -113,6 +113,10 @@ pub struct AudioRecorder {
     source_sample_rate: u32,
     source_channels: u16,
     amplitude_ring: Arc<Mutex<Vec<f32>>>,
+    /// Raw input loudness (RMS in dBFS, before gain and unclamped), as f32 bits.
+    input_db: Arc<std::sync::atomic::AtomicU32>,
+    /// Voice fundamental in Hz (0 when unvoiced), as f32 bits.
+    pitch_hz: Arc<std::sync::atomic::AtomicU32>,
     amplitude_index: Arc<Mutex<usize>>,
     fft: StdArc<dyn Fft<f32>>,
     fft_buffer: Arc<Mutex<Vec<Complex<f32>>>>,
@@ -128,6 +132,30 @@ pub struct AudioRecorder {
 
 /// Asymmetric temporal EMA: fast attack (rising toward a higher target), slow release
 /// (falling toward a lower target). Result clamped to [0.0, 1.0].
+/// Voice fundamental (Hz) from an FFT magnitude spectrum, by the harmonic
+/// product spectrum over three harmonics in the speaking range 70-400 Hz.
+/// None when no clear harmonic peak stands out (silence, noise, breath).
+pub fn estimate_pitch(mags: &[f32], sample_rate: f32, fft_size: usize) -> Option<f32> {
+    let bin_hz = sample_rate / fft_size as f32;
+    let lo = (70.0 / bin_hz).floor().max(1.0) as usize;
+    let hi = (400.0 / bin_hz).ceil() as usize;
+    if hi * 3 >= mags.len() || lo >= hi { return None; }
+    let (mut best, mut best_k, mut sum, mut n) = (0.0f32, 0usize, 0.0f32, 0usize);
+    for k in lo..=hi {
+        let v = mags[k] * mags[2 * k] * mags[3 * k];
+        sum += v; n += 1;
+        if v > best { best = v; best_k = k; }
+    }
+    let mean = sum / n.max(1) as f32;
+    if best_k == 0 || best <= 0.0 || best < mean * 6.0 { return None; }
+    // Parabolic interpolation around the peak for sub-bin accuracy.
+    let at = |k: usize| mags[k] * mags[2 * k] * mags[3 * k];
+    let (a, b, c) = (at(best_k - 1), best, if best_k + 1 <= hi { at(best_k + 1) } else { best });
+    let denom = a - 2.0 * b + c;
+    let shift = if denom.abs() > f32::EPSILON { (0.5 * (a - c) / denom).clamp(-0.5, 0.5) } else { 0.0 };
+    Some((best_k as f32 + shift) * bin_hz)
+}
+
 pub fn smooth_band(prev: f32, target: f32, attack: f32, release: f32) -> f32 {
     let coeff = if target > prev { attack } else { release };
     (prev + (target - prev) * coeff).clamp(0.0, 1.0)
@@ -166,6 +194,8 @@ impl AudioRecorder {
             source_sample_rate: 48000,
             source_channels: 1,
             amplitude_ring: Arc::new(Mutex::new(vec![0.0; 64])),
+            input_db: Arc::new(std::sync::atomic::AtomicU32::new((-100.0f32).to_bits())),
+            pitch_hz: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             amplitude_index: Arc::new(Mutex::new(0)),
             fft,
             fft_buffer: Arc::new(Mutex::new(fft_buffer)),
@@ -193,6 +223,16 @@ impl AudioRecorder {
         result
     }
     
+    /// Voice fundamental in Hz, or 0 when the input is not voiced.
+    pub fn voice_pitch_hz(&self) -> f32 {
+        f32::from_bits(self.pitch_hz.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    /// Raw input loudness in dBFS (about -100 for silence, 0 at full scale).
+    pub fn input_level_db(&self) -> f32 {
+        f32::from_bits(self.input_db.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
     pub fn get_frequency_bands(&self) -> Vec<f32> {
         self.frequency_bands.lock().unwrap().clone()
     }
@@ -218,6 +258,12 @@ impl AudioRecorder {
     pub fn raw_sample_count(&self) -> usize {
         let count = self.samples.lock().unwrap().len();
         count - count % self.source_channels.max(1) as usize
+    }
+
+    /// Length of the current (or just stopped) capture in seconds.
+    pub fn captured_secs(&self) -> f32 {
+        let frames = self.raw_sample_count() / self.source_channels.max(1) as usize;
+        frames as f32 / self.source_sample_rate.max(1) as f32
     }
 
     /// Release the raw capture buffer. Called by the recorder after the engine is done with it.
@@ -308,6 +354,8 @@ impl AudioRecorder {
 
         let samples = self.samples.clone();
         let amplitude_ring = self.amplitude_ring.clone();
+        let input_db = self.input_db.clone();
+        let pitch_hz = self.pitch_hz.clone();
         let amplitude_index = self.amplitude_index.clone();
         let fft = self.fft.clone();
         let fft_buffer = self.fft_buffer.clone();
@@ -325,6 +373,7 @@ impl AudioRecorder {
                     buf.extend_from_slice(data);
 
                     let rms = (data.iter().map(|&x| x * x).sum::<f32>() / data.len() as f32).sqrt();
+                    input_db.store((20.0 * (rms + 1e-6).log10()).to_bits(), std::sync::atomic::Ordering::Relaxed);
                     let gain = *meter_gain.lock().unwrap();
                     let normalized_amp = (rms * gain * 8.0).min(1.0);
 
@@ -363,6 +412,9 @@ impl AudioRecorder {
                             block_energy += val * val;
                         }
                         let block_rms = (block_energy / fft_size as f32).sqrt();
+                        let mags: Vec<f32> = buffer[..fft_size / 2].iter().map(|c| c.norm()).collect();
+                        let voiced = if block_rms > 0.003 { estimate_pitch(&mags, sample_rate as f32, fft_size) } else { None };
+                        pitch_hz.store(voiced.unwrap_or(0.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
                         
                         let mut amplitudes = vec![0.0; num_bands];
                         
@@ -1332,6 +1384,34 @@ impl StreamingResampler {
 
 #[cfg(test)]
 mod tests {
+
+    fn spectrum_of(f0: f32, rate: f32, size: usize) -> Vec<f32> {
+        use rustfft::{FftPlanner, num_complex::Complex};
+        let mut buf: Vec<Complex<f32>> = (0..size).map(|i| {
+            let t = i as f32 / rate;
+            let w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (size - 1) as f32).cos());
+            // A voice-like tone: fundamental plus decaying harmonics.
+            let v: f32 = (1..=6).map(|h| (2.0 * std::f32::consts::PI * f0 * h as f32 * t).sin() / h as f32).sum();
+            Complex::new(v * w * 0.2, 0.0)
+        }).collect();
+        FftPlanner::new().plan_fft_forward(size).process(&mut buf);
+        buf[..size / 2].iter().map(|c| c.norm()).collect()
+    }
+
+    #[test]
+    fn pitch_estimate_tracks_low_and_high_voices() {
+        for f0 in [95.0f32, 140.0, 210.0, 320.0] {
+            let est = estimate_pitch(&spectrum_of(f0, 48_000.0, 4096), 48_000.0, 4096).expect("voiced");
+            assert!((est - f0).abs() / f0 < 0.04, "{f0} Hz estimated as {est}");
+        }
+    }
+
+    #[test]
+    fn pitch_is_none_for_silence_and_flat_noise() {
+        assert!(estimate_pitch(&vec![0.0; 2048], 48_000.0, 4096).is_none());
+        assert!(estimate_pitch(&vec![1.0; 2048], 48_000.0, 4096).is_none());
+    }
+
     #[test]
     fn stopped_pcm_reuse_preserves_wav_and_raw_audio_and_expires() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../scripts/test_clips/clip1_5s.wav");

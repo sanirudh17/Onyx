@@ -59,3 +59,24 @@ The screenshot is feedback on the earlier build, not evidence of the correction.
 Capture the corrected native window in dark and light themes before review.
 
 Latest reference: Glint glint-abdac2243c7c8b72-822987.png and Onyx glint-68bfac9611d9814b-920071.png in the user attachment directory. The user confirmed the pill appears and wants Onyx to retain its identity. Subsequent feedback found 76% too opaque, after 48% had been too transparent. The current midpoint is 68%, pending follow-up native captures. Single-model Cohere uses static text; model pickers cap at 440 logical pixels with complete wrapping labels.
+
+## 2026-12-01 pass: Home, History, keycaps, pickers, pill
+
+User feedback: the refreshed Home leaned too far toward FluidVoice (greeting,
+streak, stat strip); the previous Home had more room and read better. History
+felt bloated next to Hex. Requests taken from Hex: raised keycaps for
+shortcuts, a Shortcut mode picker (Hold or double-tap, Hold, Tap, Double-tap)
+with key/recording timelines, a Sounds picker (volume + presets, preview), a
+configurable paste-again shortcut, and a thinner pill.
+
+- Home: "Press [keys] and talk." headline with large keycaps beside a small
+  dot-field mark that echoes the pill (breathes at rest, follows the live
+  level while recording). Three totals from the previous Home (dictations,
+  words, average pace) in one hairline band, then a borderless Recent list.
+  No greeting, streak or time-saved on Home; those stay in Insights.
+- History: unboxed list (one-line title, "Dictation · app", short age) beside
+  one reading card: text, recording, raw transcript, then a facts table
+  (application, processing, speech model, length, latency, recording).
+- Recording lanes use Onyx indigo rather than Hex's red; hatching = hands-free.
+- Pill: 136×26 capsule (was 116×34, 12px radius), 32×5 dot field, waveform
+  line with glow; opens from a dot via clip-path and closes back to one.

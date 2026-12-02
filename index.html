@@ -77,7 +77,7 @@
         <nav id="sidebar-nav" aria-label="Pages">
           <span class="nav-marker" aria-hidden="true"></span>
           <a class="nav-item active" data-section="home" href="#" title="Home"><span class="nav-icon" data-icon="Home03Icon"></span><span class="nav-label">Home</span></a>
-          <a class="nav-item" data-section="history" href="#" title="History"><span class="nav-icon" data-icon="TimeHalfPassIcon"></span><span class="nav-label">History</span></a>
+          <a class="nav-item" data-section="history" href="#" title="History"><span class="nav-icon" data-icon="Clock01Icon"></span><span class="nav-label">History</span></a>
           <a class="nav-item" data-section="insights" href="#" title="Insights"><span class="nav-icon" data-icon="Analytics01Icon"></span><span class="nav-label">Insights</span></a>
           <a class="nav-item" data-section="ai" href="#" title="AI"><span class="nav-icon" data-icon="SparklesIcon"></span><span class="nav-label">AI</span></a>
           <a class="nav-item" data-section="engine" href="#" title="Engine"><span class="nav-icon" data-icon="CpuIcon"></span><span class="nav-label">Engine</span></a>
@@ -98,41 +98,37 @@
 
       <main id="content">
         <section id="section-home" class="content-section active" aria-labelledby="home-title">
-          <div class="home-grid">
-            <div class="home-main">
-              <div class="section-header home-header">
-                <h2 class="section-title display-title" id="home-title">Good to see you</h2>
-                <p class="section-desc home-hint"><span id="home-subtitle">Here is what you have said lately.</span><span class="hint-sep" aria-hidden="true">·</span><span>Press</span><span class="keycaps" id="home-hotkey"></span><span>to dictate</span></p>
-              </div>
-              <div id="recovery-recordings" class="hidden" role="region" aria-label="Recordings awaiting recovery"></div>
-              <div class="home-strip" role="list">
-                <div class="strip-cell" role="listitem"><span class="strip-label">Today</span><span class="strip-value" id="home-today">0</span><span class="strip-hint">words</span></div>
-                <div class="strip-cell" role="listitem"><span class="strip-label">Time saved</span><span class="strip-value" id="home-saved">0 min</span><span class="strip-hint">today</span></div>
-                <div class="strip-cell" role="listitem"><span class="strip-label">Streak</span><span class="strip-value" id="home-streak">0</span><span class="strip-hint" id="home-streak-unit">days</span></div>
-                <div class="strip-cell" role="listitem"><span class="strip-label">All time</span><span class="strip-value" id="stat-words">0</span><span class="strip-hint"><span id="stat-count">0</span> dictations<span hidden> · <span id="stat-wpm">0</span></span></span></div>
-              </div>
-              <div class="home-recent">
-                <div class="home-recent-header">
-                  <h3 class="subsection-title">Recent dictations</h3>
-                  <button type="button" class="btn-ghost" id="home-view-all">All history<span data-icon="ArrowRight01Icon" data-icon-size="14"></span></button>
-                </div>
-                <div id="home-recent-list" class="recent-list"></div>
-              </div>
-            </div>
+          <div class="section-header">
+            <h2 class="section-title" id="home-title">Home</h2>
+            <p class="section-desc">Your totals and most recent dictations</p>
           </div>
+          <div id="recovery-recordings" class="hidden" role="region" aria-label="Recordings awaiting recovery"></div>
+          <dl class="home-stats">
+            <div class="home-stat"><dt>Dictations</dt><dd id="stat-count">0</dd></div>
+            <div class="home-stat"><dt>Words</dt><dd id="stat-words">0</dd></div>
+            <div class="home-stat"><dt>Average pace</dt><dd><span id="stat-wpm">0</span><span class="stat-unit">wpm</span></dd></div>
+          </dl>
+          <section class="home-recent" aria-labelledby="home-recent-title">
+            <div class="home-recent-header">
+              <h3 class="subsection-title" id="home-recent-title">Recent</h3>
+              <button type="button" class="btn-ghost" id="home-view-all">All history<span data-icon="ArrowRight01Icon" data-icon-size="14"></span></button>
+            </div>
+            <div id="home-recent-list" class="recent-list"></div>
+          </section>
         </section>
 
         <section id="section-history" class="content-section" aria-labelledby="history-title">
-          <div class="section-header section-header-row">
-            <div>
-              <h2 class="section-title display-title" id="history-title">History</h2>
-              <p class="section-desc"><span id="history-summary">Your dictations</span>. Recordings are kept for 7 days.</p>
-            </div>
+          <div class="history-head">
+            <h2 class="section-title" id="history-title">History</h2>
+            <span class="history-summary" id="history-summary">Your dictations</span>
             <div class="history-toolbar">
-              <span class="toolbar-label">Export</span>
-              <div class="btn-cluster">
-                <button id="export-json-btn" class="btn-secondary">JSON</button>
-                <button id="export-md-btn" class="btn-secondary">Markdown</button>
+              <span class="history-kept" title="Recordings are deleted after 7 days. Text stays until you delete it.">Recordings kept 7 days</span>
+              <div class="export-menu">
+                <button id="export-btn" class="btn-ghost export-trigger" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="export-panel"><i data-icon="Download04Icon" data-icon-size="14"></i><span>Export</span><i class="export-chevron" data-icon="ArrowDown01Icon" data-icon-size="12"></i></button>
+                <div id="export-panel" class="export-panel" role="menu" aria-label="Export history" hidden>
+                  <button id="export-json-btn" type="button" role="menuitem" class="export-option"><i data-icon="FileBracesIcon" data-icon-size="16"></i><span class="export-option-text"><span class="export-option-name">JSON</span><span class="export-option-hint">Every field, for other apps</span></span></button>
+                  <button id="export-md-btn" type="button" role="menuitem" class="export-option"><i data-icon="FileTextIcon" data-icon-size="16"></i><span class="export-option-text"><span class="export-option-name">Markdown</span><span class="export-option-hint">Grouped by day, for reading</span></span></button>
+                </div>
               </div>
             </div>
           </div>
@@ -140,11 +136,7 @@
             <div class="history-list-pane">
               <div class="history-search-wrap">
                 <span class="search-icon" data-icon="Search01Icon"></span>
-                <input type="text" id="history-search" class="history-search-input" placeholder="Search dictations…" aria-label="Search dictations" />
-              </div>
-              <div class="toggle-group history-filter" role="group" aria-label="Show">
-                <button id="history-filter-all" class="toggle-btn active" type="button">All</button>
-                <button id="history-filter-audio" class="toggle-btn" type="button">With recording</button>
+                <input type="text" id="history-search" class="history-search-input" placeholder="Search history" aria-label="Search history" />
               </div>
               <div id="transcription-feed" role="listbox" aria-label="Dictations"></div>
             </div>
@@ -163,13 +155,13 @@
         <section id="section-engine" class="content-section">
           <div class="section-header">
             <h2 class="section-title">Engine</h2>
-            <p class="section-desc">Choose your transcription backend</p>
+            <p class="section-desc">The speech model that turns your voice into text, and where it runs</p>
           </div>
           <div class="settings-list">
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Transcription engine</span>
-                <span class="label-hint">Parakeet and Cohere use GPU acceleration when available, with CPU fallback.</span>
+                <span class="label-hint">Every local engine runs on your graphics card when one is available (NVIDIA, AMD or Intel, through Vulkan), otherwise on the CPU.</span>
                 <span id="engine-device-note" class="label-hint" aria-live="polite">Automatic GPU / CPU</span>
               </div>
               <div class="setting-control">
@@ -184,14 +176,13 @@
             <div class="setting-row setting-child" id="local-settings">
               <div class="setting-label">
                 <span class="label-text">Model size</span>
-                <span class="label-hint">All multilingual. Q5 is compressed for lower memory use; F16 is unquantized. The non-Turbo model uses a slower decoder.</span>
+                <span class="label-hint">Whisper Large v3 Turbo, multilingual. Q8 is near full quality at half the size; F16 is unquantized.</span>
               </div>
               <div class="setting-control">
                 <div class="model-row">
                   <select id="model-select">
-                    <option value="large-v3-turbo-q5_0">Large v3 Turbo &middot; Q5 compact (~574 MB)</option>
-                    <option value="large-v3-turbo">Large v3 Turbo &middot; F16 unquantized (~1.6 GB)</option>
-                    <option value="large-v3-q5_0">Large v3 &middot; Q5 non-Turbo (~1.1 GB)</option>
+                    <option value="turbo-q8">Large v3 Turbo &middot; Q8 &middot; Recommended (~886 MB)</option>
+                    <option value="turbo-f16">Large v3 Turbo &middot; F16 unquantized (~1.6 GB)</option>
                   </select>
                   <button id="download-btn" class="btn-primary">Download</button>
                   <button id="delete-model-btn" class="btn-danger hidden">Delete from disk</button>
@@ -284,7 +275,7 @@
         <section id="section-ai" class="content-section">
           <div class="section-header">
             <h2 class="section-title">AI</h2>
-            <p class="section-desc">Optional AI cleanup of your transcripts</p>
+            <p class="section-desc">Optional cleanup of your transcripts: provider, profile and writing style</p>
           </div>
           <div class="info-card">
             <div class="info-card-title">AI Post-Processing</div>
@@ -486,41 +477,29 @@
             <div class="settings-list">
             <div class="setting-row" id="ai-presets-settings">
               <div class="setting-label">
-                <span class="label-text">Presets <span class="preset-help" title="One-click Tone + Formatting combos:&#10;Email = Formal + Paragraphs&#10;Chat = Casual&#10;Notes = Bullets&#10;Brief = Concise&#10;Reset = profile defaults">&#9432;</span></span>
+                <span class="label-text">Presets <button type="button" class="help-tip" aria-label="What the presets do" aria-describedby="preset-help-text"><span data-icon="InformationCircleIcon" data-icon-size="13"></span><span class="help-bubble" role="tooltip" id="preset-help-text">Email: formal, paragraphs<br />Chat: casual<br />Notes: bullet points<br />Brief: concise<br />Reset: back to the profile defaults</span></button></span>
                 <span class="label-hint">One-click Tone + Formatting combinations</span>
               </div>
               <div class="setting-control">
                 <div class="preset-chips">
                   <button class="preset-chip" id="preset-email" title="Formal · Paragraphs">
-                    <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                      <rect x="2" y="3.5" width="12" height="9" rx="1.5" stroke="currentColor" stroke-width="1.2"/>
-                      <path d="M2.5 4.5L8 8.5l5.5-4" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
+                    <span class="chip-icon" data-icon="Mail01Icon" data-icon-size="14"></span>
                     Email
                   </button>
                   <button class="preset-chip" id="preset-chat" title="Casual tone">
-                    <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                      <path d="M3 3.5h10a1 1 0 011 1v5a1 1 0 01-1 1H7l-3 2.5V10.5H3a1 1 0 01-1-1v-5a1 1 0 011-1z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-                    </svg>
+                    <span class="chip-icon" data-icon="BubbleChatIcon" data-icon-size="14"></span>
                     Chat
                   </button>
                   <button class="preset-chip" id="preset-notes" title="Bullet points">
-                    <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                      <path d="M4 4.5h8M4 8h8M4 11.5h5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-                    </svg>
+                    <span class="chip-icon" data-icon="LeftToRightListBulletIcon" data-icon-size="14"></span>
                     Notes
                   </button>
                   <button class="preset-chip" id="preset-brief" title="Concise tone">
-                    <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                      <path d="M8.5 2L4 9h3.5L7 14l4.5-7H8z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round"/>
-                    </svg>
+                    <span class="chip-icon" data-icon="ArrowShrink02Icon" data-icon-size="14"></span>
                     Brief
                   </button>
                   <button class="preset-chip" id="preset-reset" title="Back to profile defaults">
-                    <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none">
-                      <path d="M12.5 8a4.5 4.5 0 11-1.3-3.2" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>
-                      <path d="M12.5 3v2.5H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
-                    </svg>
+                    <span class="chip-icon" data-icon="Undo02Icon" data-icon-size="14"></span>
                     Reset
                   </button>
                 </div>
@@ -597,27 +576,29 @@
         <section id="section-recording" class="content-section">
           <div class="section-header">
             <h2 class="section-title">Recording</h2>
-            <p class="section-desc">How you start and stop dictation</p>
+            <p class="section-desc">Hotkeys, shortcut mode, paste again and Write Mode</p>
           </div>
           <div class="settings-group">
             <div class="group-title">Trigger</div>
             <div class="settings-list">
             <div class="setting-row">
               <div class="setting-label">
-                <span class="label-text">Recording mode</span>
-                <span class="label-hint">Toggle starts and stops. Push to Talk records only while held.</span>
+                <span class="label-text" id="shortcut-mode-label">Shortcut mode</span>
+                <span class="label-hint" id="shortcut-mode-hint">Tap to start, tap again to paste.</span>
               </div>
               <div class="setting-control">
-                <div class="toggle-group">
-                  <button id="mode-toggle" class="toggle-btn active">Toggle</button>
-                  <button id="mode-ptt" class="toggle-btn">Push to Talk</button>
+                <div class="toggle-group mode-switch" role="radiogroup" aria-labelledby="shortcut-mode-label" id="shortcut-mode-list">
+                  <button type="button" class="toggle-btn" role="radio" data-mode="toggle">Tap<span class="mode-tip" role="tooltip">Press once to start. Press again to paste.</span></button>
+                  <button type="button" class="toggle-btn" role="radio" data-mode="push-to-talk">Hold<span class="mode-tip" role="tooltip">Talk while you hold the shortcut. Let go to paste.</span></button>
+                  <button type="button" class="toggle-btn" role="radio" data-mode="double-tap">Double-tap<span class="mode-tip" role="tooltip">Press twice quickly to start. Press once to paste.</span></button>
+                  <button type="button" class="toggle-btn" role="radio" data-mode="hold-or-double-tap">Both<span class="mode-tip" role="tooltip">Hold for a quick note, or double-tap for hands-free.</span></button>
                 </div>
               </div>
             </div>
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Skip long pauses</span>
-                <span class="label-hint">Shorten long silences before your speech is turned into text, so dictations with thinking pauses paste sooner. Your words are kept.</span>
+                <span class="label-hint">Shortens silences so long pauses don&rsquo;t slow the paste. Your words are kept.</span>
               </div>
               <div class="setting-control">
                 <div class="toggle-group">
@@ -634,13 +615,13 @@
               <div class="setting-row">
                 <div class="setting-label">
                   <span class="label-text">Paste last dictation</span>
-                  <span class="label-hint">Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>V</kbd> to paste your most recent dictation again, for example after it landed in the wrong window.</span>
+                  <span class="label-hint">Pastes your last dictation again, for when it landed in the wrong place.</span>
                 </div>
-                <div class="setting-control">
-                  <div class="toggle-group">
-                    <button id="paste-last-off" class="toggle-btn">Off</button>
-                    <button id="paste-last-on" class="toggle-btn active">On</button>
-                  </div>
+                <div class="setting-control hotkey-control">
+                  <span id="paste-hotkey-status" class="hotkey-status" role="status" aria-live="polite"></span>
+                  <span class="keycaps" id="paste-hotkey-display"></span>
+                  <button id="paste-hotkey-change" class="toggle-btn" type="button">Change</button>
+                  <button id="paste-hotkey-clear" class="toggle-btn" type="button">Turn off</button>
                 </div>
               </div>
             </div>
@@ -651,28 +632,23 @@
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">Hotkey</span>
-                <span class="label-hint">Global shortcut that starts recording.</span>
+                <span class="label-hint">Starts and stops dictation anywhere.</span>
               </div>
               <div class="setting-control hotkey-control">
                 <span id="hotkey-status" class="hotkey-status"></span>
-                <kbd id="hotkey-display">Cmd+Shift+Space</kbd>
+                <span class="keycaps" id="hotkey-display"></span>
                 <button id="hotkey-change-btn" class="toggle-btn">Change</button>
                 <button id="hotkey-reset-btn" class="toggle-btn">Reset to default</button>
               </div>
             </div>
-            <p id="hotkey-hint" class="settings-note">
-              Press <strong>Change</strong>, hold <strong>Ctrl</strong>, <strong>Alt</strong>, or
-              <strong>Shift</strong>, and press another key. <strong>Esc</strong> cancels.
-              A taken combo keeps your current one.
-            </p>
             <div class="setting-row">
               <div class="setting-label">
                 <span class="label-text">AI hotkey (optional)</span>
-                <span class="label-hint">A second shortcut that applies an AI profile, even when AI cleanup is off.</span>
+                <span class="label-hint">Dictates with an AI profile, even when AI cleanup is off.</span>
               </div>
               <div class="setting-control hotkey-control">
                 <span id="hotkey2-status" class="hotkey-status"></span>
-                <kbd id="hotkey2-display">Not set</kbd>
+                <span class="keycaps" id="hotkey2-display"></span>
                 <button id="hotkey2-change-btn" class="toggle-btn">Change</button>
                 <button id="hotkey2-clear-btn" class="toggle-btn">Clear</button>
               </div>
@@ -680,7 +656,7 @@
             <div class="setting-row setting-child">
               <div class="setting-label">
                 <span class="label-text">Profile</span>
-                <span class="label-hint">Which profile that second hotkey uses.</span>
+                <span class="label-hint">Used by the AI hotkey.</span>
               </div>
               <div class="setting-control">
                 <div class="toggle-group">
@@ -698,7 +674,7 @@
               <div class="setting-row">
                 <div class="setting-label">
                   <span class="label-text">Rewrite selected text</span>
-                  <span class="label-hint">Select text and speak an edit. Follow-up edits can reuse the last unchanged passage. Terminal rewrites open a preview to copy.</span>
+                  <span class="label-hint">Select text, press the Write hotkey, and say how to change it.</span>
                 </div>
                 <div class="setting-control"><div class="toggle-group" aria-label="Write Mode">
                   <button id="write-off" class="toggle-btn active" aria-pressed="true">Off</button>
@@ -707,12 +683,12 @@
               </div>
               <div id="write-options" class="hidden">
                 <div class="setting-row">
-                  <div class="setting-label"><span class="label-text">Write hotkey</span><span class="label-hint">Press once to record. Press again to apply. Escape cancels.</span></div>
-                  <div class="setting-control hotkey-control"><kbd id="write-hotkey-display">Ctrl+Shift+W</kbd><button id="write-hotkey-change" class="toggle-btn">Change</button></div>
+                  <div class="setting-label"><span class="label-text">Write hotkey</span><span class="label-hint">Press to record your edit, press again to apply. Esc cancels.</span></div>
+                  <div class="setting-control hotkey-control"><span class="keycaps" id="write-hotkey-display"></span><button id="write-hotkey-change" class="toggle-btn">Change</button></div>
                 </div>
                 <p id="write-hotkey-status" class="hotkey-status settings-note" role="status" aria-live="polite"></p>
                 <div class="setting-row">
-                  <div class="setting-label"><span class="label-text">Editing provider</span><span class="label-hint">Gemini uses your Google AI Studio key from the AI tab; Groq uses the key below.</span></div>
+                  <div class="setting-label"><span class="label-text">Editing provider</span><span class="label-hint">Gemini uses the key from the AI page.</span></div>
                   <div class="setting-control"><div class="toggle-group"><button id="write-provider-gemini" class="toggle-btn">Gemini</button><button id="write-provider-groq" class="toggle-btn active">Groq cloud</button></div></div>
                 </div>
                 <div class="setting-row hidden" id="write-gemini-row">
@@ -720,11 +696,11 @@
                   <div class="setting-control"><select id="write-gemini-select"><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite &middot; fastest &middot; recommended</option><option value="gemini-flash-lite-latest">Gemini Flash-Lite (latest)</option><option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option><option value="gemini-3.8-flash">Gemini 3.8 Flash &middot; higher quality, often busy on the free tier</option></select></div>
                 </div>
                 <div class="setting-row" id="write-groq-key-row">
-                  <div class="setting-label"><label for="write-groq-key" class="label-text">Groq API key</label><span class="label-hint">Required for rewriting. Shared with AI cleanup and the Cloud engine.</span></div>
+                  <div class="setting-label"><label for="write-groq-key" class="label-text">Groq API key</label><span class="label-hint">Shared with AI cleanup and the Cloud engine.</span></div>
                   <div class="setting-control"><input type="password" id="write-groq-key" placeholder="gsk_..." autocomplete="off" spellcheck="false" /></div>
                 </div>
                 <div class="setting-row" id="write-groq-model-row">
-                  <div class="setting-label"><label for="write-model-select" class="label-text">Editing model</label><span class="label-hint">Choose a separate model for rewrites. Write Mode works even when cleanup is off.</span></div>
+                  <div class="setting-label"><label for="write-model-select" class="label-text">Editing model</label><span class="label-hint">Can differ from the cleanup model.</span></div>
                   <div class="setting-control ai-model-control">
                     <div class="ai-model-picker">
                       <select id="write-model-select" aria-describedby="write-model-status"></select>
@@ -733,8 +709,7 @@
                     <p id="write-model-status" class="ai-model-status" role="status" aria-live="polite"></p>
                   </div>
                 </div>
-                <p class="settings-note">Try &ldquo;Make this more polite&rdquo; or &ldquo;Shorten this to two sentences.&rdquo; Keep the field focused while Onyx edits. Your clipboard is restored afterward.</p>
-                <p class="settings-note">The selected text and spoken instruction are sent to the editing provider (Groq or Gemini). Rewritten text is kept out of dictation history. To undo an edit, press Ctrl+Z in the edited app; no highlighting is needed.</p>
+                <p class="settings-note">Your selection and instruction go to the editing provider. Undo with Ctrl+Z in the app you edited.</p>
                 <p id="write-key-note" class="settings-note hidden">Paste your Groq API key above to start editing.</p>
               </div>
               <p id="write-status" class="hotkey-status settings-note" role="status" aria-live="polite"></p>
@@ -756,7 +731,7 @@
         <section id="section-general" class="settings-panel active" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">General</h2>
-            <p class="section-desc">Input device, and how Onyx runs on your system</p>
+            <p class="section-desc">Microphone, sounds, startup, updates and the data Onyx keeps</p>
           </div>
           <div class="settings-group">
             <div class="group-title">Audio</div>
@@ -782,6 +757,15 @@
                     <button id="media-lower" class="toggle-btn" data-media="lower">Lower</button>
                     <button id="media-off" class="toggle-btn" data-media="off">Do nothing</button>
                   </div>
+                </div>
+              </div>
+              <div class="setting-row">
+                <div class="setting-label">
+                  <span class="label-text">Sounds</span>
+                  <span class="label-hint">A short sound when dictation starts, stops, or fails, so you know without looking.</span>
+                </div>
+                <div class="setting-control">
+                  <button type="button" class="value-btn" id="sounds-btn" aria-haspopup="dialog"><span id="sounds-value">Classic keys · 50%</span><span data-icon="ArrowRight01Icon" data-icon-size="14"></span></button>
                 </div>
               </div>
             </div>
@@ -867,7 +851,7 @@
         <section id="section-commands" class="settings-panel" role="tabpanel">
           <div class="section-header">
             <h2 class="section-title">Commands</h2>
-            <p class="section-desc">Phrases you can speak mid-dictation to format text</p>
+            <p class="section-desc">Phrases you say while dictating to set casing, layout, symbols and corrections</p>
           </div>
           <div class="info-card">
             <div class="info-card-title">How voice commands work</div>
@@ -922,7 +906,7 @@
         <section id="section-appearance" class="settings-panel" role="tabpanel">
             <div class="section-header">
               <h2 class="section-title">Appearance</h2>
-              <p class="section-desc">How the Onyx window looks</p>
+              <p class="section-desc">Theme and the window’s acrylic background</p>
             </div>
             <div class="settings-group">
             <div class="group-title">Window</div>
@@ -1070,6 +1054,16 @@
         <button id="clear-data-cancel" class="btn-secondary" autofocus>Cancel</button>
         <button id="clear-data-confirm" class="btn-danger clear-data-action">Clear data</button>
       </div>
+    </dialog>
+    <dialog id="sounds-dialog" class="data-dialog picker-dialog sounds-dialog" aria-labelledby="sounds-title">
+      <h2 id="sounds-title">Sounds</h2>
+      <div class="sound-volume">
+        <label for="sound-volume">Volume</label>
+        <input type="range" id="sound-volume" min="5" max="100" step="5" value="50" />
+        <output id="sound-volume-value" for="sound-volume">50%</output>
+      </div>
+      <div class="picker-list" role="radiogroup" aria-labelledby="sounds-title" id="sound-list"></div>
+      <div class="data-dialog-actions"><button type="button" class="btn-secondary" data-close>Done</button></div>
     </dialog>
     <script type="module" src="/src/main.ts"></script>
   </body>

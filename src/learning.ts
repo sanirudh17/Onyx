@@ -8,12 +8,18 @@ const scheme = matchMedia("(prefers-color-scheme: dark)");
 let preferredTheme = (window as unknown as { __LEARNING_THEME__: string }).__LEARNING_THEME__ || "system";
 function applyTheme() { document.documentElement.setAttribute("data-theme", preferredTheme === "system" ? (scheme.matches ? "dark" : "light") : preferredTheme); }
 scheme.addEventListener("change", applyTheme); applyTheme();
+// The countdown ticks only while a suggestion is on screen. A permanent
+// 50 ms interval woke this hidden window 20 times a second all day.
+let ticker: number | undefined;
 function render(s: Suggestion | null) {
   pending = s; accept.disabled = !s; dismiss.disabled = !s;
   const pair=document.getElementById("learning-pair")!;
   pair.textContent = s ? `Add “${s.candidate.correct}” to dictionary?` : "";
   pair.title=pair.textContent;
-  document.getElementById("learning-error")!.textContent = ""; tick();
+  document.getElementById("learning-error")!.textContent = "";
+  if (s && ticker === undefined) ticker = window.setInterval(tick, 50);
+  if (!s && ticker !== undefined) { clearInterval(ticker); ticker = undefined; }
+  tick();
 }
 function tick() {
   if (!pending) return;
@@ -25,7 +31,6 @@ function tick() {
   progress.querySelector<HTMLElement>("span")!.style.transform = `scaleX(${elapsed})`;
   if (remaining <= 0) { const id = pending.id; render(null); void invoke("dismiss_learning_suggestion", { id }).catch(showError); }
 }
-setInterval(tick, 50);
 accept.onclick = async () => {
   if (!pending) return; accept.disabled = true; dismiss.disabled = true;
   try { await invoke("accept_learning_suggestion", { id: pending.id }); render(null); }

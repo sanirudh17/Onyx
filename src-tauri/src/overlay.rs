@@ -113,7 +113,9 @@ pub fn create_overlay_window(app: &AppHandle) -> Result<WebviewWindow, String> {
     .always_on_top(true)
     .skip_taskbar(true)
     .focused(false)
-    .shadow(false);
+    .shadow(false)
+    // The pill must draw its first frame the instant dictation starts.
+    .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
 
     let window = builder.build().map_err(|e| e.to_string())?;
     heartbeat(); // Give the new document time to load before the watchdog checks it.
@@ -233,7 +235,11 @@ pub fn update_overlay(app: &AppHandle, state: &RecordingState, show_pill: bool) 
     if show_pill {
         if let Some(win) = app.get_webview_window("overlay") {
             // Re-sync the cached native visibility after sleep/tray transitions.
-            if !was_active { heartbeat(); let _ = win.hide(); }
+            // Hiding and re-showing wakes a throttled WebView and delays the
+            // first frame, so only resync when the pill stopped reporting
+            // frames (sleep, a tray transition); normally show() is enough.
+            let stale = heartbeat_stale(clock_ms(), LAST_HEARTBEAT.load(Ordering::SeqCst));
+            if !was_active && stale { heartbeat(); let _ = win.hide(); }
             let _ = win.set_always_on_top(true);
             reposition_overlay(&win);
             let _ = win.show();

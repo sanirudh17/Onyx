@@ -114,7 +114,9 @@ fn standby_allowed(total: u64, free: u64, incoming: u64) -> bool {
 }
 /// The standby model follows the same idle limit as the active one, so
 /// switching between Parakeet and Cohere stays instant all session.
-fn standby_age_ok(age: std::time::Duration) -> bool { age < std::time::Duration::from_secs(30 * 60) }
+/// How long an unused standby model is kept. Short: it holds a second model's
+/// GPU memory and system RAM purely so an engine switch is instant.
+fn standby_age_ok(age: std::time::Duration) -> bool { age < std::time::Duration::from_secs(10 * 60) }
 static PREPARING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 struct Preparation;
 impl Drop for Preparation {
@@ -267,12 +269,24 @@ fn warm_model(loaded: &mut CachedModel, selection: Option<&Path>) -> Result<bool
 /// model is ready it is loaded and warmed into standby when GPU memory allows,
 /// so switching engines is instant instead of a multi-second reload.
 static COMPANION: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// The other model is preloaded only on request (the Engine page is open, so
+/// a switch is likely), never just because Onyx started: holding a second
+/// model all day cost over a gigabyte of GPU memory and about as much RAM.
+/// The selected model's own preload is unaffected.
+static COMPANION_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Preload the other local model now (Engine page opened), in the background.
+pub fn request_companion() {
+    COMPANION_WANTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = std::thread::Builder::new().name("typr-companion".into()).spawn(preload_companion);
+}
 
 pub fn set_companion(directory: Option<PathBuf>) {
     *COMPANION.lock().unwrap() = directory;
 }
 
 fn preload_companion() {
+    if !COMPANION_WANTED.load(std::sync::atomic::Ordering::SeqCst) { return; }
     let Some(directory) = COMPANION.lock().unwrap().clone() else { return };
     let path = directory.join("model.gguf");
     if !path.is_file() { return; }
@@ -383,6 +397,7 @@ pub fn reap_standby() {
         if standby.as_ref().is_some_and(|(model, since)| !standby_age_ok(since.elapsed())
             || model.model.device().is_ok_and(|device| device.memory_free > 0 && device.memory_free < 256 * 1024 * 1024)) {
             *standby = None;
+            COMPANION_WANTED.store(false, std::sync::atomic::Ordering::SeqCst);
         }
     }
 }
@@ -397,12 +412,12 @@ pub fn try_release_idle() {
     }
 }
 
-fn idle_release_due(device: DeviceType, last_run: Option<std::time::Duration>) -> bool {
-    // CPU mappings use the caller's three-minute threshold. Give GPU weights
-    // thirty minutes (like Hex keeping its model resident): reopening the app
-    // after a break must not show "Preparing model" and reload the weights.
+fn idle_release_due(device: DeviceType, _last_run: Option<std::time::Duration>) -> bool {
+    // CPU mappings use the caller's three-minute threshold. The selected GPU
+    // model stays resident while Onyx runs (it is released when the engine
+    // changes): the first dictation after a break must not reload the weights,
+    // which made it several seconds slower than the next.
     !matches!(device, DeviceType::Gpu | DeviceType::Igpu)
-        || last_run.is_none_or(|elapsed| elapsed >= std::time::Duration::from_secs(1_800))
 }
 
 pub fn is_preparing() -> bool { PREPARING.load(std::sync::atomic::Ordering::SeqCst) != 0 || WARM_REQUESTS.lock().unwrap().running }
@@ -884,16 +899,16 @@ mod tests {
         assert!(!standby_allowed(6 * GIB, GIB, GIB));
         assert!(!standby_allowed(0, 0, 0));
         assert!(!standby_allowed(u64::MAX, u64::MAX - 1, u64::MAX));
-        assert!(standby_age_ok(std::time::Duration::from_secs(29 * 60)));
-        assert!(!standby_age_ok(std::time::Duration::from_secs(30 * 60)));
+        assert!(standby_age_ok(std::time::Duration::from_secs(9 * 60)));
+        assert!(!standby_age_ok(std::time::Duration::from_secs(10 * 60)));
     }
     #[test]
     fn idle_policy_balances_gpu_residency_and_memory() {
         use std::time::Duration;
         assert!(idle_release_due(DeviceType::Cpu, Some(Duration::from_secs(180))));
         assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(1_799))));
-        assert!(idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(1_800))));
-        assert!(idle_release_due(DeviceType::Igpu, None));
+        assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(36_000))), "GPU weights stay resident");
+        assert!(!idle_release_due(DeviceType::Igpu, None));
     }
     #[test]
     fn gpu_dispatch_does_not_spawn_cpu_workers() {

@@ -152,7 +152,7 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
     let mut command = Command::new(server_exe(app_dir));
     command.current_dir(runtime_dir(app_dir))
         .args(["-m"]).arg(model_path(app_dir, model))
-        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-ngl", "99", "-c", "2048", "--parallel", "1",
+        .args(["--host", "127.0.0.1", "--port", &port.to_string(), "-ngl", "99", "-c", "4096", "--parallel", "1",
             "--jinja", "--chat-template-kwargs", r#"{"enable_thinking":false}"#, "--temp", "0", "--no-webui"])
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
@@ -205,7 +205,18 @@ pub fn prewarm(app_dir: PathBuf, settings: &crate::settings::Settings) {
     if !uses_local { return; }
     let id = settings.local_model.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(error) = ensure_server(&app_dir, &id).await { eprintln!("[Onyx] Local AI prewarm: {error}"); }
+        match ensure_server(&app_dir, &id).await {
+            // After a minute idle the GPU and the server's cache go cold; a
+            // tiny request now (while the user is still speaking) means the
+            // real cleanup at release runs at full speed.
+            Ok(port) if idle_for(Duration::from_secs(60)) => {
+                mark_used();
+                let control = control_line("semi-formal", "prose", "general");
+                let _ = request(port, &control, "Okay, thanks.", Duration::from_secs(5)).await;
+            }
+            Ok(_) => {}
+            Err(error) => eprintln!("[Onyx] Local AI prewarm: {error}"),
+        }
     });
 }
 
@@ -237,8 +248,13 @@ async fn request(port: u16, control: &str, transcript: &str, timeout: Duration) 
 
 pub async fn complete(app_dir: &Path, id: &str, control: &str, transcript: &str) -> Result<String, String> {
     let port = ensure_server(app_dir, id).await?;
+    mark_used();
     request(port, control, transcript, Duration::from_secs(20)).await
 }
+
+static LAST_USE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+fn mark_used() { *LAST_USE.lock().unwrap() = Some(std::time::Instant::now()); }
+fn idle_for(threshold: Duration) -> bool { LAST_USE.lock().unwrap().is_none_or(|t| t.elapsed() > threshold) }
 
 #[cfg(test)]
 mod tests {

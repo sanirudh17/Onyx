@@ -1,4 +1,5 @@
 import { audioIds, refreshAudioIds, moveNavMarker, syncSettingsMarker, icon } from "./refresh";
+import { renderKeycaps, initShortcutModePicker, initSoundsPicker } from "./pickers";
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
 import { invoke } from "@tauri-apps/api/core";
@@ -56,6 +57,9 @@ interface Settings {
   mediaWhileDictating: string;
   localModel: string;
   pasteLastEnabled: boolean;
+  pasteLastHotkey: string;
+  soundTheme: string;
+  soundVolume: number;
   acrylic?: boolean;
   keepRecordings?: boolean;
   skipLongPauses: boolean;
@@ -80,6 +84,11 @@ interface TranscriptionItem {
   text: string;
   duration_secs: number;
   word_count: number;
+  raw_text?: string;
+  app?: string;
+  engine?: string;
+  processing?: string;
+  processing_ms?: number;
 }
 
 interface History {
@@ -296,8 +305,6 @@ const presetBrief = document.getElementById("preset-brief")!;
 const presetReset = document.getElementById("preset-reset")!;
 const aiFormatNatural = document.getElementById("ai-format-natural")!;
 const aiFormatStructured = document.getElementById("ai-format-structured")!;
-const modeToggle = document.getElementById("mode-toggle")!;
-const modePtt = document.getElementById("mode-ptt")!;
 const hotkeyDisplay = document.getElementById("hotkey-display") as HTMLElement;
 const hotkeyChangeBtn = document.getElementById("hotkey-change-btn") as HTMLButtonElement;
 const hotkeyResetBtn = document.getElementById("hotkey-reset-btn") as HTMLButtonElement;
@@ -315,6 +322,16 @@ const statCount = document.getElementById("stat-count")!;
 const statWords = document.getElementById("stat-words")!;
 const statWpm = document.getElementById("stat-wpm")!;
 const transcriptionFeed = document.getElementById("transcription-feed")!;
+const shortcutModePicker = initShortcutModePicker({
+  get: () => currentSettings?.recordingMode || "toggle",
+  set: (mode) => { currentSettings.recordingMode = mode; void saveSettings(); },
+  hotkey: () => currentSettings?.hotkey || "CmdOrCtrl+Shift+Space",
+});
+
+const soundsPicker = initSoundsPicker({
+  get: () => ({ theme: currentSettings?.soundTheme || "classic", volume: currentSettings?.soundVolume ?? 50 }),
+  set: (theme, volume) => { currentSettings.soundTheme = theme; currentSettings.soundVolume = volume; void saveSettings(); },
+});
 const historySearch = document.getElementById("history-search") as HTMLInputElement;
 let historyQuery = "";
 historySearch.addEventListener("input", () => {
@@ -326,9 +343,12 @@ historySearch.addEventListener("input", () => {
 // The history the user is currently looking at: filtered if a search is
 // active, otherwise everything.
 function currentHistoryView(): TranscriptionItem[] {
-  const all = cachedHistory?.items ?? [];
-  const q = historyQuery.trim().toLowerCase();
-  return q ? all.filter(it => it.text.toLowerCase().includes(q)) : all;
+  return filterHistory(cachedHistory?.items ?? []);
+}
+/** The one filter behind the list, its count and export: search + audio-only. */
+function filterHistory(items: TranscriptionItem[]): TranscriptionItem[] {
+  const terms = searchTerms(historyQuery.trim());
+  return items.filter((it) => (terms.length === 0 || matchesSearch(it.text, terms)) && (!historyAudioOnly || audioIds.has(it.id)));
 }
 
 function buildHistoryJson(items: TranscriptionItem[]): string {
@@ -369,7 +389,7 @@ async function exportHistory(format: "json" | "markdown") {
   const ext = format === "json" ? "json" : "md";
   const today = new Date().toISOString().slice(0, 10);
   const path = await save({
-    defaultPath: `typr-history-${today}.${ext}`,
+    defaultPath: `onyx-history-${today}.${ext}`,
     filters: [{ name: format === "json" ? "JSON" : "Markdown", extensions: [ext] }],
   });
   if (!path) return; // user cancelled
@@ -383,8 +403,40 @@ async function exportHistory(format: "json" | "markdown") {
   }
 }
 
-document.getElementById("export-json-btn")!.addEventListener("click", () => exportHistory("json"));
-document.getElementById("export-md-btn")!.addEventListener("click", () => exportHistory("markdown"));
+// Export: one button opening a two-item menu (JSON, Markdown).
+const exportButton = document.getElementById("export-btn") as HTMLButtonElement;
+const exportPanel = document.getElementById("export-panel") as HTMLElement;
+const exportOptions = [...exportPanel.querySelectorAll<HTMLButtonElement>(".export-option")];
+function setExportMenu(open: boolean, focusFirst = false) {
+  exportPanel.hidden = !open;
+  exportButton.setAttribute("aria-expanded", String(open));
+  if (open && focusFirst) exportOptions[0]?.focus();
+}
+exportButton.addEventListener("click", (e) => {
+  e.stopPropagation();
+  setExportMenu(exportPanel.hidden, e.detail === 0); // keyboard opens focus the first item
+});
+exportButton.addEventListener("keydown", (e) => {
+  if (e.key === "ArrowDown") { e.preventDefault(); setExportMenu(true, true); }
+});
+exportPanel.addEventListener("keydown", (e) => {
+  const at = exportOptions.indexOf(document.activeElement as HTMLButtonElement);
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    exportOptions[(at + (e.key === "ArrowDown" ? 1 : exportOptions.length - 1)) % exportOptions.length].focus();
+  } else if (e.key === "Escape" || e.key === "Tab") {
+    if (e.key === "Escape") { e.preventDefault(); exportButton.focus(); }
+    setExportMenu(false);
+  }
+});
+document.addEventListener("mousedown", (e) => {
+  if (!exportPanel.hidden && !(e.target as Element).closest?.(".export-menu")) setExportMenu(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !exportPanel.hidden) { setExportMenu(false); exportButton.focus(); }
+});
+document.getElementById("export-json-btn")!.addEventListener("click", () => { setExportMenu(false); void exportHistory("json"); });
+document.getElementById("export-md-btn")!.addEventListener("click", () => { setExportMenu(false); void exportHistory("markdown"); });
 
 // Section navigation
 const navItems = document.querySelectorAll(".nav-item");
@@ -423,6 +475,8 @@ function showPage(target: string) {
   moveNavMarker();
   window.dispatchEvent(new CustomEvent("onyx:page", { detail: target }));
   if (target === "settings") syncSettingsMarker();
+  // Preload the other local engine only when a switch is likely.
+  if (target === "engine") void invoke("engine_page_opened").catch(() => {});
   if (target === "ai" || target === "recording") void refreshAiModels();
 }
 function showSettingsPanel(panel: string) {
@@ -575,7 +629,7 @@ async function loadSettings() {
   // Only rescue a truly unknown/blank value so the dropdown never shows empty.
   modelSelect.value = currentSettings.whisperModel;
   if (modelSelect.selectedIndex === -1) {
-    modelSelect.value = "large-v3-turbo-q5_0";
+    modelSelect.value = "turbo-q8";
     // Persist via the full loaded object so we don't clobber the groq key / cloud model
     // that haven't been written to the DOM yet at this point in loadSettings.
     currentSettings.whisperModel = modelSelect.value;
@@ -598,8 +652,10 @@ async function loadSettings() {
   setRecordingMode(currentSettings.recordingMode);
 
   // Hotkey
-  hotkeyDisplay.textContent = currentSettings.hotkey.replace("CmdOrCtrl", "Cmd");
+  renderKeycaps(hotkeyDisplay, currentSettings.hotkey);
   renderSecondaryHotkey();
+  renderPasteHotkey();
+  soundsPicker.refresh();
   renderSecondaryProfile();
 
   // Startup & background
@@ -613,7 +669,6 @@ async function loadSettings() {
   syncGeminiControls();
   setAiEditing(currentSettings.aiEditing || "clean");
   setMediaMode(currentSettings.mediaWhileDictating || "pause");
-  setPasteLast(currentSettings.pasteLastEnabled !== false);
   setAcrylic(currentSettings.acrylic !== false);
   setKeepRecordings(currentSettings.keepRecordings !== false);
   setSkipPauses(currentSettings.skipLongPauses !== false);
@@ -1068,7 +1123,7 @@ document.querySelectorAll<HTMLButtonElement>("#ai-model-refresh, #write-model-re
   button.addEventListener("click", () => void refreshAiModels(true));
 });
 window.addEventListener("focus", () => void refreshAiModels());
-setInterval(() => { if (document.visibilityState === "visible") void refreshAiModels(); }, 3_600_000);
+setInterval(() => { if (pageOnScreen()) void refreshAiModels(); }, 3_600_000);
 
 function setAiModel(model: string, statusEpoch = aiCatalogStatusEpoch) {
   const m = validAiModelId(model.trim()) ? model.trim() : AI_MODEL_DEFAULT;
@@ -1125,8 +1180,7 @@ function applyPreset(tone: string, format: string) {
 
 function setRecordingMode(mode: string) {
   currentSettings.recordingMode = mode;
-  modeToggle.classList.toggle("active", mode === "toggle");
-  modePtt.classList.toggle("active", mode === "push-to-talk");
+  shortcutModePicker.refresh();
 }
 
 async function checkModelStatus() {
@@ -1430,7 +1484,7 @@ listen<{ percent: number }>("download-progress", (event) => {
   if (localDownloading) localModelStatus.textContent = `Downloading… ${Math.floor(event.payload.percent)}%`;
 });
 window.setInterval(() => {
-  if (currentSettings?.aiProvider === "local" && document.visibilityState === "visible") void refreshLocalModel();
+  if (currentSettings?.aiProvider === "local" && pageOnScreen()) void refreshLocalModel();
 }, 3000);
 // Write Mode provider: Gemini or Groq, each with its own model.
 function setWriteProvider(provider: string) {
@@ -1455,14 +1509,15 @@ function setSkipPauses(enabled: boolean) {
 document.getElementById("skip-pauses-on")!.addEventListener("click", () => { setSkipPauses(true); saveSettings(); });
 document.getElementById("skip-pauses-off")!.addEventListener("click", () => { setSkipPauses(false); saveSettings(); });
 
-// Ctrl+Alt+V pastes the most recent dictation again.
-function setPasteLast(enabled: boolean) {
-  currentSettings.pasteLastEnabled = enabled;
-  document.getElementById("paste-last-on")!.classList.toggle("active", enabled);
-  document.getElementById("paste-last-off")!.classList.toggle("active", !enabled);
+// The paste-again shortcut (default Ctrl+Alt+V); empty means off.
+const pasteHotkeyDisplay = document.getElementById("paste-hotkey-display")!;
+const pasteHotkeyStatus = document.getElementById("paste-hotkey-status")!;
+const pasteHotkeyClear = document.getElementById("paste-hotkey-clear") as HTMLButtonElement;
+function renderPasteHotkey(): void {
+  const v = currentSettings?.pasteLastEnabled === false ? "" : currentSettings?.pasteLastHotkey || "";
+  renderKeycaps(document.getElementById("paste-hotkey-display")!, v, "Off");
+  (document.getElementById("paste-hotkey-clear") as HTMLButtonElement).disabled = !v;
 }
-document.getElementById("paste-last-on")!.addEventListener("click", () => { setPasteLast(true); saveSettings(); });
-document.getElementById("paste-last-off")!.addEventListener("click", () => { setPasteLast(false); saveSettings(); });
 
 function setAcrylic(enabled: boolean) {
   currentSettings.acrylic = enabled;
@@ -1632,15 +1687,6 @@ modelAccurate.addEventListener("click", () => {
   saveSettings();
 });
 
-modeToggle.addEventListener("click", () => {
-  setRecordingMode("toggle");
-  saveSettings();
-});
-
-modePtt.addEventListener("click", () => {
-  setRecordingMode("push-to-talk");
-  saveSettings();
-});
 
 
 // --- Hotkey capture ---------------------------------------------------------
@@ -1722,7 +1768,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
 
   const renderCurrent = () => {
     if (config.onCurrentRender) config.onCurrentRender();
-    else config.display.textContent = toDisplay(config.getCurrent());
+    else renderKeycaps(config.display, config.getCurrent());
   };
   const setStatus = (msg: string) => {
     config.status.textContent = msg;
@@ -1732,7 +1778,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
   };
   const renderPreview = (mods: string[], key: string | null) => {
     const parts = key ? [...mods, key] : [...mods, "…"];
-    config.display.textContent = toDisplay(parts.join("+"));
+    renderKeycaps(config.display, parts.join("+"), "", true);
   };
 
   async function onKeydown(e: KeyboardEvent): Promise<void> {
@@ -1836,6 +1882,8 @@ const primaryCapture = createHotkeyCapture({
   getCurrent: () => currentSettings.hotkey,
   onSet: (accepted) => {
     currentSettings.hotkey = accepted;
+    shortcutModePicker.refresh();
+    window.dispatchEvent(new CustomEvent("onyx:hotkey", { detail: accepted }));
   },
 });
 
@@ -1851,8 +1899,9 @@ hotkeyResetBtn.addEventListener("click", async () => {
       accelerator: "CmdOrCtrl+Shift+Space",
     });
     currentSettings.hotkey = accepted;
-    hotkeyDisplay.textContent = accepted.replace("CmdOrCtrl", "Cmd");
-    hotkeyStatus.textContent = "Hotkey reset to Cmd+Shift+Space.";
+    renderKeycaps(hotkeyDisplay, accepted);
+    hotkeyStatus.textContent = "Hotkey reset to Ctrl+Shift+Space.";
+    window.dispatchEvent(new CustomEvent("onyx:hotkey", { detail: accepted }));
   } catch (err) {
     hotkeyStatus.textContent = String(err);
   }
@@ -1861,7 +1910,7 @@ hotkeyResetBtn.addEventListener("click", async () => {
 // --- Secondary (AI) hotkey --------------------------------------------------
 function renderSecondaryHotkey(): void {
   const v = currentSettings.hotkeySecondary;
-  hotkey2Display.textContent = v ? v.replace("CmdOrCtrl", "Cmd") : "Not set";
+  renderKeycaps(hotkey2Display, v || "", "Not set");
   hotkey2ClearBtn.disabled = !v;
 }
 
@@ -1929,7 +1978,7 @@ function renderWriteMode(): void {
   writeOff.setAttribute("aria-pressed", String(!enabled));
   writeOn.setAttribute("aria-pressed", String(enabled));
   document.getElementById("write-options")!.classList.toggle("hidden", !enabled);
-  document.getElementById("write-hotkey-display")!.textContent = toDisplay(currentSettings.writeHotkey || "CmdOrCtrl+Shift+W");
+  renderKeycaps(document.getElementById("write-hotkey-display")!, currentSettings.writeHotkey || "CmdOrCtrl+Shift+W");
   writeModel.value = currentSettings.writeModel || currentSettings.aiModel || AI_MODEL_DEFAULT;
   syncCustomSelectDisplay(writeModel);
   updateAiKeyWarning();
@@ -1963,6 +2012,25 @@ const writeCapture = createHotkeyCapture({
   onSet: (accepted) => { currentSettings.writeHotkey = accepted; },
 });
 document.getElementById("write-hotkey-change")!.addEventListener("click", () => writeCapture.isCapturing() ? writeCapture.cancel() : writeCapture.start());
+const pasteCapture = createHotkeyCapture({
+  display: pasteHotkeyDisplay, status: pasteHotkeyStatus,
+  changeBtn: document.getElementById("paste-hotkey-change") as HTMLButtonElement,
+  setCommand: "set_paste_last_hotkey", getCurrent: () => currentSettings.pasteLastHotkey || "",
+  onSet: (accepted) => { currentSettings.pasteLastHotkey = accepted; currentSettings.pasteLastEnabled = true; renderPasteHotkey(); },
+  onCurrentRender: renderPasteHotkey,
+});
+document.getElementById("paste-hotkey-change")!.addEventListener("click", () => pasteCapture.isCapturing() ? pasteCapture.cancel() : pasteCapture.start());
+pasteHotkeyClear.addEventListener("click", async () => {
+  if (pasteCapture.isCapturing()) pasteCapture.cancel();
+  try {
+    await invoke("clear_paste_last_hotkey");
+    currentSettings.pasteLastHotkey = "";
+    renderPasteHotkey();
+    pasteHotkeyStatus.textContent = "Paste again is off. Press Change to set a shortcut.";
+  } catch (err) {
+    pasteHotkeyStatus.textContent = String(err);
+  }
+});
 let writeActive = false;
 listen<boolean>("write-mode-state", (event) => { writeActive = event.payload; });
 
@@ -1981,7 +2049,6 @@ async function refreshLocalPreparation() {
     const note = document.getElementById("engine-device-note");
     if (note) {
       if (engine === "cloud") note.textContent = "Cloud · Groq";
-      else if (engine === "local") note.textContent = whisperAcceleration.value === "cuda" ? "GPU · NVIDIA selected" : "CPU · Whisper";
       else if (status.device) {
         const gpu = status.device.gpu;
         const name = status.device.name.trim().replace("GeForce ", "").replace(" Laptop GPU", "").replace(" Graphics", "");
@@ -1996,7 +2063,7 @@ async function refreshLocalPreparation() {
   finally { preparationPollPending = false; }
 }
 window.setInterval(() => {
-  if (document.visibilityState === "visible") void refreshLocalPreparation();
+  if (pageOnScreen()) void refreshLocalPreparation();
 }, 500);
 
 // Brief notice when the active input device changes or falls back
@@ -2117,6 +2184,15 @@ listen<string>("show-toast", (event) => {
 });
 
 let visibleHistoryCount = 50;
+// Whether the main window is really on screen. WebView2 keeps reporting
+// "visible" while Onyx sits hidden in the tray, so Rust announces native
+// show/hide; a focus counts as shown too (a second launch reveals the
+// window with raw Win32). Background polls run only while this is true.
+let mainWindowShown = true;
+void listen<boolean>("main-window-visible", (e) => { mainWindowShown = e.payload; });
+window.addEventListener("focus", () => { mainWindowShown = true; });
+function pageOnScreen() { return mainWindowShown && document.visibilityState === "visible"; }
+
 let cachedHistory: History | null = null;
 let historyEpoch = 0;
 let historyLoadGeneration = 0;
@@ -2169,14 +2245,58 @@ function escapeHtml(s: string): string {
 
 // Escape the text for safe innerHTML, then wrap case-insensitive matches of
 // `query` in a highlight span. Query regex-special chars are escaped.
+// ── History search: whole words, any order ─────────────────────────────────
+// A dictation matches when every search term starts a word in it (so "cat"
+// finds "cat" and "cats", never "education"; "run" finds "running" while you
+// type). Terms can come in any order; "quoted text" must appear as written.
+// Case, and curly versus straight apostrophes, never matter.
+const normalizeQuotes = (s: string) => s.replace(/[‘’ʼ]/g, "'");
+const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+function searchTerms(query: string): RegExp[] {
+  const terms: string[] = [];
+  normalizeQuotes(query).replace(/"([^"]+)"|(\S+)/g, (_, phrase: string | undefined, word: string | undefined) => {
+    const term = (phrase ?? word ?? "").trim();
+    if (term) terms.push(term);
+    return "";
+  });
+  // A term starts at a word boundary: not preceded by a letter or digit.
+  return terms.map((t) => new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(t).replace(/\s+/g, "\\s+")}`, "giu"));
+}
+function matchesSearch(text: string, terms: RegExp[]): boolean {
+  const t = normalizeQuotes(text);
+  return terms.every((re) => { re.lastIndex = 0; return re.test(t); });
+}
 function highlightMatches(text: string, query: string): string {
-  const esc = escapeHtml(text);
-  if (!query) return esc;
-  const q = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return esc.replace(new RegExp(`(${q})`, "gi"), '<mark class="search-hl">$1</mark>');
+  const terms = searchTerms(query);
+  if (terms.length === 0) return escapeHtml(text);
+  // Same-length normalisation, so match offsets apply to the original text.
+  const t = normalizeQuotes(text);
+  const ranges: [number, number][] = [];
+  for (const re of terms) {
+    re.lastIndex = 0;
+    for (const m of t.matchAll(re)) if (m[0]) ranges.push([m.index!, m.index! + m[0].length]);
+  }
+  ranges.sort((a, b) => a[0] - b[0]);
+  let out = "", at = 0;
+  for (const [start, end] of ranges) {
+    if (end <= at) continue;
+    const from = Math.max(start, at);
+    out += escapeHtml(text.slice(at, from)) + `<mark class="search-hl">${escapeHtml(text.slice(from, end))}</mark>`;
+    at = end;
+  }
+  return out + escapeHtml(text.slice(at));
 }
 
 let selectedHistoryId = "";
+/** "now", "4m ago", "3h ago", "2d ago", then a short date. */
+function shortAgo(seconds: number): string {
+  const diff = Math.max(0, Date.now() / 1000 - seconds);
+  if (diff < 60) return "now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  if (diff < 7 * 86400) return `${Math.floor(diff / 86400)}d ago`;
+  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
 let historyAudioOnly = false;
 function selectHistory(id: string) {
   selectedHistoryId = id;
@@ -2217,15 +2337,7 @@ function deleteHistoryItem(id: string) {
     selectHistory(id);
   },
 };
-for (const [id, audioOnly] of [["history-filter-all", false], ["history-filter-audio", true]] as const) {
-  document.getElementById(id)?.addEventListener("click", () => {
-    historyAudioOnly = audioOnly;
-    document.getElementById("history-filter-all")!.classList.toggle("active", !audioOnly);
-    document.getElementById("history-filter-audio")!.classList.toggle("active", audioOnly);
-    visibleHistoryCount = 50;
-    loadHistory(false);
-  });
-}
+window.addEventListener("onyx:select-history", (e) => selectHistory((e as CustomEvent<string>).detail));
 
 async function loadHistory(forceFetch = true) {
   if (forceFetch) void loadRecoveryRecordings();
@@ -2240,10 +2352,9 @@ async function loadHistory(forceFetch = true) {
   window.dispatchEvent(new CustomEvent("onyx:history", { detail: cachedHistory }));
 
   const history = cachedHistory;
-
-  let totalWords = 0;
-  let totalChars = 0;
-  let totalDuration = 0;
+  // Home totals always describe the whole history: the History search box
+  // filters the list only, never these numbers.
+  renderHomeTotals(history.items);
 
   transcriptionFeed.innerHTML = "";
 
@@ -2253,117 +2364,61 @@ async function loadHistory(forceFetch = true) {
 
   if (history.items.length === 0) {
     transcriptionFeed.innerHTML = '<div style="color: var(--text-tertiary); font-size: 13px; text-align: center; padding: 20px;">No transcriptions yet.</div>';
-    statWords.textContent = "0";
-    statWpm.textContent = "0";
-    statCount.textContent = "0";
+    const summary = document.getElementById("history-summary");
+    if (summary) summary.textContent = "0 dictations";
+    selectHistory("");
     resolveInitialHistoryFrame();
     return;
   }
 
   // Apply the search filter (case-insensitive substring); everything below
   // operates on the filtered set so stats/count/pagination reflect it.
-  const query = historyQuery.trim().toLowerCase();
-  const filtered = history.items.filter(it =>
-    (!query || it.text.toLowerCase().includes(query)) && (!historyAudioOnly || audioIds.has(it.id)));
+  const query = historyQuery.trim();
+  const filtered = filterHistory(history.items);
 
   if (filtered.length === 0) {
     transcriptionFeed.innerHTML = `<div style="color: var(--text-tertiary); font-size: 13px; text-align: center; padding: 20px;">No transcriptions match &ldquo;${escapeHtml(historyQuery.trim())}&rdquo;.</div>`;
-    statWords.textContent = "0";
-    statWpm.textContent = "0";
-    statCount.textContent = "0";
+    const summary = document.getElementById("history-summary");
+    if (summary) summary.textContent = "No matches";
+    selectHistory("");
     resolveInitialHistoryFrame();
     return;
   }
 
-  // Calculate statistics over the filtered set
-  history.items.forEach(item => {
-    totalWords += item.word_count;
-    totalChars += item.text.length;
-    totalDuration += item.duration_secs;
-  });
-
   // Group and render only the visible subset of items
   const itemsToRender = filtered.slice(0, visibleHistoryCount);
-  const groups = new Map<string, typeof history.items>();
-  
-  const dayKeyOf = (item: TranscriptionItem) => {
-    const date = new Date(item.timestamp * 1000);
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    if (date.toDateString() === today.toDateString()) return "Today";
-    if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
-    return date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
-  };
-  const dayTotals = new Map<string, { count: number; words: number }>();
-  filtered.forEach((item) => {
-    const key = dayKeyOf(item);
-    const total = dayTotals.get(key) || { count: 0, words: 0 };
-    total.count++; total.words += item.word_count;
-    dayTotals.set(key, total);
-  });
-  itemsToRender.forEach(item => {
-    const date = new Date(item.timestamp * 1000);
-    const today = new Date();
-    const yesterday = new Date(today);
-    yesterday.setDate(yesterday.getDate() - 1);
-    
-    let groupKey = "";
-    if (date.toDateString() === today.toDateString()) {
-      groupKey = "Today";
-    } else if (date.toDateString() === yesterday.toDateString()) {
-      groupKey = "Yesterday";
-    } else {
-      groupKey = date.toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric', year: 'numeric' });
+  for (const item of itemsToRender) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "history-row";
+    row.dataset.id = item.id;
+    row.setAttribute("role", "option");
+    row.classList.toggle("selected", item.id === selectedHistoryId);
+
+    const titleEl = document.createElement("span");
+    titleEl.className = "history-row-text";
+    if (query) titleEl.innerHTML = highlightMatches(item.text, query);
+    else titleEl.textContent = item.text;
+
+    const timeEl = document.createElement("span");
+    timeEl.className = "history-row-time";
+    timeEl.textContent = shortAgo(item.timestamp);
+    timeEl.title = new Date(item.timestamp * 1000).toLocaleString();
+
+    const meta = document.createElement("span");
+    meta.className = "history-row-meta";
+    meta.textContent = item.app ? `Dictation · ${item.app}` : `Dictation · ${item.word_count.toLocaleString()} words`;
+    if (audioIds.has(item.id)) {
+      const badge = document.createElement("span");
+      badge.className = "history-row-audio";
+      badge.title = "Recording kept";
+      badge.appendChild(icon("Mic01Icon", 12));
+      meta.append(badge);
     }
-    
-    if (!groups.has(groupKey)) {
-      groups.set(groupKey, []);
-    }
-    groups.get(groupKey)!.push(item);
-  });
 
-  for (const [groupName, items] of groups.entries()) {
-    const header = document.createElement("div");
-    header.className = "feed-day";
-    const total = dayTotals.get(groupName) || { count: items.length, words: 0 };
-    header.innerHTML = `<span>${escapeHtml(groupName)}</span><span class="feed-day-meta">${total.count} · ${total.words.toLocaleString()} words</span>`;
-    transcriptionFeed.appendChild(header);
-
-    items.forEach(item => {
-      const date = new Date(item.timestamp * 1000);
-      const timeStr = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-
-      const el = document.createElement("button");
-      el.type = "button";
-      el.className = "history-row";
-      el.dataset.id = item.id;
-      el.classList.toggle("selected", item.id === selectedHistoryId);
-
-      const timeEl = document.createElement("span");
-      timeEl.className = "history-row-time";
-      timeEl.textContent = timeStr;
-
-      const textEl = document.createElement("span");
-      textEl.className = "history-row-text";
-      if (query) textEl.innerHTML = highlightMatches(item.text, query);
-      else textEl.textContent = item.text;
-
-      const meta = document.createElement("span");
-      meta.className = "history-row-meta";
-      meta.textContent = `${item.word_count.toLocaleString()} words`;
-      if (audioIds.has(item.id)) {
-        const badge = document.createElement("span");
-        badge.className = "history-row-audio";
-        badge.title = "Recording kept";
-        badge.appendChild(icon("Mic01Icon", 12));
-        meta.prepend(badge);
-      }
-
-      el.append(timeEl, textEl, meta);
-      el.addEventListener("click", () => selectHistory(item.id));
-      transcriptionFeed.appendChild(el);
-    });
+    row.append(titleEl, timeEl, meta);
+    row.addEventListener("click", () => selectHistory(item.id));
+    transcriptionFeed.appendChild(row);
   }
 
   // Render a clean pagination button if there are more items remaining
@@ -2384,14 +2439,18 @@ async function loadHistory(forceFetch = true) {
   else selectHistory(selectedHistoryId);
   const summary = document.getElementById("history-summary");
   if (summary) summary.textContent = `${filtered.length.toLocaleString()} dictation${filtered.length === 1 ? "" : "s"}`;
-  statWords.textContent = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(totalWords);
-  statWords.title = `${totalWords.toLocaleString()} words`;
-  statCount.textContent = history.items.length.toLocaleString();
-  
-  // Standard calculation: (Characters / 5) / (Time in minutes)
-  const wpm = totalDuration > 0 ? Math.round((totalChars / 5) / (totalDuration / 60)) : 0;
-  statWpm.textContent = wpm.toString();
   resolveInitialHistoryFrame();
+}
+
+/** Home's three totals, from every saved dictation. Pace is real words per
+ * minute of speech, the same figure Insights reports. */
+function renderHomeTotals(items: TranscriptionItem[]) {
+  const words = items.reduce((n, i) => n + i.word_count, 0);
+  const seconds = items.reduce((n, i) => n + i.duration_secs, 0);
+  statCount.textContent = items.length.toLocaleString();
+  statWords.textContent = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(words);
+  statWords.title = `${words.toLocaleString()} words`;
+  statWpm.textContent = seconds > 0 ? String(Math.round(words / (seconds / 60))) : "0";
 }
 
 // ── Custom Vocabulary & Text Replacements ───────────────────

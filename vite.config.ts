@@ -22,14 +22,15 @@ export default defineConfig(async () => ({
   clearScreen: false,
   // 2. tauri expects a fixed port, fail if that port is not available
   server: {
-    port: 5173,
-    strictPort: false,
+    // Onyx's own port: 5173 is often taken by other projects' dev servers.
+    port: 1431,
+    strictPort: true,
     host: host || false,
     hmr: host
       ? {
           protocol: "ws",
           host,
-          port: 5174,
+          port: 1432,
         }
       : undefined,
     watch: {

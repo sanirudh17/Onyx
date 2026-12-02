@@ -19,6 +19,14 @@ export function syncMaterial(theme: string, light: boolean, acrylic = true): Pro
   const current = ++revision;
   settled = settled.then(async () => {
     if (current !== revision) return;
+    // Turning acrylic off: paint the opaque surface first and only then drop
+    // the native backdrop. The other order showed the bare, see-through
+    // window for a moment until the page caught up.
+    if (!acrylic && document.documentElement.dataset.material !== "opaque") {
+      document.documentElement.dataset.material = "opaque";
+      await new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())));
+      if (current !== revision) return;
+    }
     try {
       const accepted = await invoke<boolean>("window_material", { theme, light, acrylic });
       if (current === revision) {

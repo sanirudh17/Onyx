@@ -687,6 +687,16 @@ pub fn preserve_raw_layout(source: &str, edited: &str) -> String {
 /// Double quotation marks the speaker did not dictate. Prompts forbid them
 /// (AGENTS.md); a model that adds them has usually rewritten the phrase too
 /// (measured S1: "the fluid version so so good" -> the "good" version).
+/// S1-mini sometimes wraps ordinary phrases in double quotes. When the
+/// dictation had none and no quote was spoken, drop them instead of rejecting
+/// the whole cleanup (AGENTS.md: never add quotation marks).
+fn strip_invented_quotes(text: &str, cleaned: &str) -> String {
+    let is_quote = |c: char| matches!(c, '"' | '\u{201C}' | '\u{201D}');
+    if !adds_quotation_marks(text, cleaned) || text.chars().any(is_quote) { return cleaned.to_string(); }
+    cleaned.chars().filter(|&c| !is_quote(c)).collect::<String>()
+        .split(' ').filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 fn adds_quotation_marks(text: &str, cleaned: &str) -> bool {
     let count = |s: &str| s.chars().filter(|c| matches!(c, '"' | '\u{201C}' | '\u{201D}')).count();
     let spoken = text.to_lowercase();
@@ -1574,9 +1584,71 @@ pub fn budget_for_settings(settings: &crate::settings::Settings, text: &str) -> 
         "gemini" => 7_000,
         // Warm: well under 2 s even for long dictations. The slack covers a
         // server that is still finishing its start-up warm-up.
-        "local" => 8_000,
+        // Long dictations are cleaned in pieces (see split_for_local): a
+        // base for the server plus about 3 s per piece, capped.
+        "local" => (6_000 + 3_000 * split_for_local(text, LOCAL_CHUNK_WORDS).len() as u64).min(45_000),
         _ => budget_ms_for_text(&settings.ai_profile, text),
     }
+}
+
+/// Words per piece when a dictation is cleaned on-device.
+pub const LOCAL_CHUNK_WORDS: usize = 80;
+
+/// Split a transcript into pieces of at most about `max_words`, only at
+/// sentence ends or line breaks, balanced so the pieces are similar in length
+/// (each becomes a paragraph). A single longer sentence stays whole. Never
+/// loses or reorders text.
+pub fn split_for_local(text: &str, max_words: usize) -> Vec<String> {
+    let mut sentences: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        current.push(c);
+        let next = chars.get(i + 1).copied();
+        let ends = c == '\n' || (matches!(c, '.' | '!' | '?') && next.map_or(true, char::is_whitespace));
+        if ends { sentences.push(std::mem::take(&mut current)); }
+    }
+    if !current.is_empty() { sentences.push(current); }
+    let words = |s: &str| s.split_whitespace().count();
+    let total = words(text);
+    let count = total.div_ceil(max_words.max(1)).max(1);
+    let target = total.div_ceil(count);
+    let mut pieces: Vec<String> = Vec::new();
+    let mut piece = String::new();
+    for sentence in sentences {
+        if !piece.trim().is_empty() && words(&piece) + words(&sentence) > target {
+            pieces.push(std::mem::take(&mut piece));
+        }
+        piece.push_str(&sentence);
+    }
+    if !piece.trim().is_empty() { pieces.push(piece); }
+    let pieces: Vec<String> = pieces.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    if pieces.is_empty() { vec![text.trim().to_string()] } else { pieces }
+}
+
+/// A cleaned piece longer than this is split into reading paragraphs.
+pub const LOCAL_PARAGRAPH_MAX_WORDS: usize = 60;
+/// Target size of those paragraphs: two or three sentences.
+pub const LOCAL_PARAGRAPH_TARGET_WORDS: usize = 45;
+
+/// Paragraphs for reading. The model's pieces are sized for cleanup
+/// (`LOCAL_CHUNK_WORDS`), which made each paragraph a long block; a long
+/// plain piece is split at sentence ends into balanced paragraphs of about
+/// two or three sentences. A piece the model already laid out (paragraphs,
+/// a list) and short pieces are left exactly as they are. Never loses or
+/// reorders text.
+pub fn reading_paragraphs(piece: &str) -> String {
+    let piece = piece.trim();
+    if piece.contains('\n') || piece.split_whitespace().count() <= LOCAL_PARAGRAPH_MAX_WORDS {
+        return piece.to_string();
+    }
+    split_for_local(piece, LOCAL_PARAGRAPH_TARGET_WORDS).join("\n\n")
+}
+
+/// Rejoin cleaned pieces as paragraphs, a blank line between each (the
+/// layout the cloud models give a long dictation).
+pub fn join_local_pieces(pieces: &[String]) -> String {
+    pieces.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// On-device cleanup with an S1-mini-format normalizer. Terminals stay literal,
@@ -1594,12 +1666,29 @@ async fn postprocess_local(settings: &crate::settings::Settings, text: &str, sys
     let structure = if matches!(settings.ai_format.as_str(), "raw" | "paragraph" | "paragraphs" | "prose") { "prose" } else { "lists" };
     let context = if system_prompt.starts_with(CONTEXT_EMAIL) { "email" } else { "general" };
     let control = crate::local_llm::control_line(styling, structure, context);
-    let cleaned = crate::local_llm::complete(app_dir, &model, &control, text).await?;
-    let cleaned = repair_names(text, &sanitize_output(&cleaned));
-    if cleaned.is_empty() { return Err("The local model returned no text".into()); }
     let validation_prompt = format!("{}{STRICT_NAMES_MARKER}", with_editing_strength(system_prompt.to_string(), "clean"));
-    let (text, recovered) = accept_cleanup(text, &cleaned, &validation_prompt)?;
-    Ok(PostprocessResult { text, model: format!("local:{model}"), recovered, retried: false })
+    // S1-mini is trained on dictation-sized passages and runs with a small
+    // context. A long dictation is cleaned piece by piece; a piece the guards
+    // reject keeps its own text, so one bad piece never costs the whole
+    // dictation its cleanup.
+    let pieces = split_for_local(text, LOCAL_CHUNK_WORDS);
+    let mut cleaned_pieces = Vec::with_capacity(pieces.len());
+    let (mut accepted, mut recovered, mut last_error) = (0usize, false, String::new());
+    for piece in &pieces {
+        let outcome = async {
+            let cleaned = crate::local_llm::complete(app_dir, &model, &control, piece).await?;
+            let cleaned = strip_invented_quotes(piece, &repair_names(piece, &sanitize_output(&cleaned)));
+            if cleaned.is_empty() { return Err("The local model returned no text".to_string()); }
+            accept_cleanup(piece, &cleaned, &validation_prompt)
+        }.await;
+        match outcome {
+            Ok((piece_text, piece_recovered)) => { accepted += 1; recovered |= piece_recovered; cleaned_pieces.push(piece_text); }
+            Err(error) => { recovered = true; last_error = error; cleaned_pieces.push(piece.clone()); }
+        }
+    }
+    if accepted == 0 { return Err(last_error); }
+    let paragraphs: Vec<String> = cleaned_pieces.iter().map(|p| reading_paragraphs(p)).collect();
+    Ok(PostprocessResult { text: join_local_pieces(&paragraphs), model: format!("local:{model}"), recovered, retried: false })
 }
 
 async fn postprocess_gemini(settings: &crate::settings::Settings, text: &str, system_prompt: &str) -> Result<PostprocessResult, String> {
@@ -1694,6 +1783,119 @@ where F: FnMut(String, String) -> Fut,
             "{} (fallback {} also failed: {})",
             primary_err, fallback, fallback_err
         )),
+    }
+}
+
+#[cfg(test)]
+mod local_piece_tests {
+    use super::*;
+
+    #[test]
+    fn short_text_is_one_piece() {
+        assert_eq!(split_for_local("Hello there. How are you?", 120), vec!["Hello there. How are you?".to_string()]);
+    }
+
+    #[test]
+    fn long_text_splits_at_sentence_ends_without_losing_words() {
+        let sentence = "This is a sentence with exactly ten words in it. ";
+        let text = sentence.repeat(30);
+        let pieces = split_for_local(&text, 120);
+        assert!(pieces.len() >= 3, "{}", pieces.len());
+        for p in &pieces {
+            assert!(p.split_whitespace().count() <= 120);
+            assert!(p.ends_with('.'));
+        }
+        let rejoined: Vec<&str> = pieces.iter().flat_map(|p| p.split_whitespace()).collect();
+        let original: Vec<&str> = text.split_whitespace().collect();
+        assert_eq!(rejoined, original);
+    }
+
+    #[test]
+    fn decimals_and_urls_do_not_split() {
+        let pieces = split_for_local("Version 3.5 is out at example.com today. Next.", 3);
+        assert_eq!(pieces[0], "Version 3.5 is out at example.com today.");
+    }
+
+    #[test]
+    fn pieces_are_balanced_paragraphs() {
+        let text = "This is a sentence with exactly ten words in it. ".repeat(10); // 100 words
+        let pieces = split_for_local(&text, LOCAL_CHUNK_WORDS);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].split_whitespace().count(), 50);
+        assert_eq!(split_for_local("Short dictation here.", LOCAL_CHUNK_WORDS).len(), 1);
+    }
+
+    #[test]
+    fn long_local_pieces_read_as_short_balanced_paragraphs() {
+        // An 80-word cleanup piece (eight 10-word sentences) becomes two
+        // paragraphs of 40 words, every word kept and in order.
+        let piece = "This is a sentence with exactly ten words in it. ".repeat(8);
+        let out = reading_paragraphs(&piece);
+        let paragraphs: Vec<&str> = out.split("\n\n").collect();
+        assert_eq!(paragraphs.len(), 2);
+        assert!(paragraphs.iter().all(|p| p.split_whitespace().count() == 40));
+        assert_eq!(out.split_whitespace().collect::<Vec<_>>(), piece.split_whitespace().collect::<Vec<_>>());
+        // Short pieces and pieces the model already laid out stay untouched.
+        let short = "This is a sentence with exactly ten words in it. ".repeat(5);
+        assert_eq!(reading_paragraphs(&short), short.trim());
+        let listed = format!("Things to do:\n- {}", "item ".repeat(70));
+        assert_eq!(reading_paragraphs(&listed), listed.trim());
+    }
+
+    #[test]
+    fn one_overlong_sentence_stays_whole() {
+        let text = "word ".repeat(300);
+        assert_eq!(split_for_local(&text, 120).len(), 1);
+    }
+
+    #[test]
+    fn invented_quotes_are_removed_but_dictated_ones_stay() {
+        assert_eq!(strip_invented_quotes("the quick overlay button", "The \"quick overlay button\"."), "The quick overlay button.");
+        assert_eq!(strip_invented_quotes("he said quote ship it unquote", "He said \"ship it\"."), "He said \"ship it\".");
+        assert_eq!(strip_invented_quotes("it's \"done\"", "It's \"done\"."), "It's \"done\".");
+        assert_eq!(strip_invented_quotes("don't stop", "Don't stop."), "Don't stop.");
+    }
+
+    #[test]
+    fn pieces_rejoin_as_prose_or_blocks() {
+        assert_eq!(join_local_pieces(&["One.".into(), "Two.".into()]), "One.\n\nTwo.");
+        assert_eq!(join_local_pieces(&["- a\n- b".into(), "Then.".into()]), "- a\n- b\n\nThen.");
+    }
+
+    /// Live check against the installed on-device model: cleans the
+    /// longest dictations in History. Run with ONYX_LIVE_LOCAL=1.
+    #[tokio::test]
+    #[ignore = "Explicit review only: needs the downloaded local model; reads local History"]
+    async fn live_long_dictations_clean_on_device() {
+        if std::env::var("ONYX_LIVE_LOCAL").ok().as_deref() != Some("1") { return; }
+        let app_dir = std::path::PathBuf::from(std::env::var("APPDATA").unwrap()).join("com.typr.app");
+        let history = crate::history::History::load(&app_dir);
+        let mut long: Vec<_> = history.items.iter().filter(|i| i.word_count > 150).take(6).collect();
+        long.sort_by_key(|i| std::cmp::Reverse(i.word_count));
+        let s = crate::settings::Settings { ai_enabled: true, ai_provider: "local".into(), local_model: "s1-dev".into(), ..Default::default() };
+        let prompt = build_system_prompt(CLEANUP_PROMPT, "default", "default", "");
+        let (mut ok, mut whole) = (0, 0);
+        for item in &long {
+            let started = std::time::Instant::now();
+            let budget = budget_for_settings(&s, &item.text);
+            let result = tokio::time::timeout(std::time::Duration::from_millis(budget), postprocess_local(&s, &item.text, &prompt, &app_dir)).await;
+            match result {
+                Ok(Ok(r)) => { ok += 1; if !r.recovered { whole += 1; }
+                    println!("OK  {:>4} words {:>5} ms pieces={} partial={}", item.word_count, started.elapsed().as_millis(), split_for_local(&item.text, LOCAL_CHUNK_WORDS).len(), r.recovered); }
+                Ok(Err(e)) => println!("ERR {:>4} words {:>5} ms: {e}", item.word_count, started.elapsed().as_millis()),
+                Err(_) => println!("TIMEOUT {:>4} words after {budget} ms", item.word_count),
+            }
+        }
+        println!("applied {ok}/{} (every piece clean: {whole})", long.len());
+        assert_eq!(ok, long.len());
+    }
+
+    #[test]
+    fn local_budget_grows_with_length() {
+        let s = crate::settings::Settings { ai_provider: "local".into(), ..Default::default() };
+        let short = budget_for_settings(&s, "Hello there.");
+        let long = budget_for_settings(&s, &"This is a sentence with exactly ten words in it. ".repeat(60));
+        assert!(long > short && long <= 45_000, "{short} {long}");
     }
 }
 

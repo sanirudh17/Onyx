@@ -4,43 +4,37 @@
     <meta charset="UTF-8" />
     <style>
       @font-face { font-family: "Inter"; src: url("./assets/fonts/Inter-Regular-hinted.woff2") format("woff2"); font-weight: 400; font-display: swap; }
-      * { margin: 0; padding: 0; }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
       html, body { background: transparent; overflow: hidden; user-select: none; -webkit-user-select: none; }
       body { display: flex; align-items: center; justify-content: center; height: 100vh; }
 
-      /* The island: a dark rounded rectangle that holds the dot scope. */
+      /* After Hex's pill: a dark capsule holding a dense dot matrix. A white
+         two-strand rope runs through it; it swells with your voice (newest
+         speech on the right, flowing left) and tapers at both ends. Silence
+         is a still, thin line. It opens from a dot and closes back to one. */
       .island {
-        --dot: 129, 140, 248;
         display: none;
         align-items: center;
         justify-content: center;
-        width: 116px;
-        height: 34px;
-        border-radius: 12px;
-        background: rgba(10, 10, 12, 0.9);
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
+        width: 104px;
+        height: 30px;
+        border-radius: 15px;
+        background: linear-gradient(180deg, rgba(22, 22, 24, 0.96), rgba(8, 8, 9, 0.96));
         border: 1px solid rgba(255, 255, 255, 0.1);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.38), 0 1px 3px rgba(0, 0, 0, 0.3);
-        transform-origin: 50% 50%;
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4), 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.05);
       }
-      .island.visible { display: flex; animation: unfold 260ms cubic-bezier(0.16, 1, 0.3, 1); }
-      .island.leaving { display: flex; animation: fold 220ms cubic-bezier(0.7, 0, 0.84, 0) forwards; }
-      @keyframes unfold {
-        from { opacity: 0; transform: scale(0.72, 0.5); filter: blur(4px); }
-        to   { opacity: 1; transform: none; filter: none; }
+      .island.visible { display: flex; animation: open 320ms cubic-bezier(0.16, 1, 0.3, 1); }
+      .island.leaving { display: flex; animation: close 220ms cubic-bezier(0.5, 0, 0.75, 0) forwards; }
+      @keyframes open {
+        from { clip-path: inset(0 37px round 15px); opacity: 0.3; }
+        45% { opacity: 1; }
+        to { clip-path: inset(0 0 round 15px); }
       }
-      @keyframes fold {
-        to { opacity: 0; transform: scale(0.8, 0.6); filter: blur(3px); }
+      @keyframes close {
+        from { clip-path: inset(0 0 round 15px); opacity: 1; }
+        to { clip-path: inset(0 37px round 15px); opacity: 0; }
       }
-      canvas { width: 96px; height: 20px; display: block; }
-
-      html[data-theme="light"] .island {
-        --dot: 79, 89, 196;
-        background: rgba(252, 252, 253, 0.94);
-        border-color: rgba(0, 0, 0, 0.1);
-        box-shadow: 0 8px 26px rgba(20, 24, 33, 0.16), 0 1px 3px rgba(20, 24, 33, 0.12);
-      }
+      canvas { width: 92px; height: 22px; display: block; }
 
       .write-caption { display: none; position: absolute; top: calc(50% + 24px); max-width: 280px; padding: 5px 9px; border-radius: 8px; font: 12px/1.4 "Inter", system-ui, sans-serif; color: #f1f1f5; background: rgba(14, 14, 17, 0.94); text-align: center; }
       html[data-theme="light"] .write-caption { color: #242630; background: rgba(255, 255, 255, 0.96); }
@@ -52,7 +46,7 @@
   </head>
   <body>
     <div class="island" id="pill" role="status" aria-live="polite" aria-label="Onyx dictation">
-      <canvas id="scope" width="96" height="20"></canvas>
+      <canvas id="scope"></canvas>
     </div>
     <script type="module">
       import { invoke } from "@tauri-apps/api/core";
@@ -62,6 +56,7 @@
       writeCaption.className = "write-caption";
       document.body.appendChild(writeCaption);
 
+      // ── Theme (the capsule is always dark, like Hex's; the caption follows) ─
       function resolveTheme(t) {
         if (t === "light") return "light";
         if (t === "system") return matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
@@ -73,7 +68,6 @@
         themeRevision++;
         themePreference = ["light", "dark", "system"].includes(theme) ? theme : "dark";
         document.documentElement.dataset.theme = resolved === "light" || resolved === "dark" ? resolved : resolveTheme(themePreference);
-        dotColor = getComputedStyle(pill).getPropertyValue("--dot").trim() || "129, 140, 248";
       }
       async function initializeTheme() {
         // Install the listener before reading settings. A newer explicit choice
@@ -89,56 +83,85 @@
         if (themePreference === "system") applyTheme(themePreference);
       });
 
+      // Start listening for theme changes before anything else (the startup
+      // settings read must never overwrite a newer explicit choice). Readiness
+      // resolves asynchronously, after __setPillState below is defined.
+      initializeTheme().finally(() => {
+        emit("overlay-ready").catch((error) => console.error("pill readiness:", error));
+      });
+
+      // ── Dot matrix ───────────────────────────────────────────────────────
       const pill = document.getElementById("pill");
       const canvas = document.getElementById("scope");
       const ctx = canvas.getContext("2d");
       const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
-      let dotColor = "129, 140, 248";
 
-      // Dot scope: a field of dots. While recording, each column holds the
-      // voice level at one moment, newest on the right, so speech scrolls
-      // left like a scope trace. Processing sweeps a soft light across the
-      // field; completion wipes it out.
-      const COLS = 16, ROWS = 4, PITCH = 6, DOT = 2.4;
-      const W = 96, H = 20;
+      const COLS = 29, ROWS = 7, PITCH = 3.2;           // 3.2 CSS px = 4 device px at 125%
+      const W = 92, H = 22;
       const dpr = Math.max(1, window.devicePixelRatio || 1);
-      canvas.width = W * dpr; canvas.height = H * dpr;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
       ctx.scale(dpr, dpr);
-      const offsetX = (W - (COLS - 1) * PITCH) / 2;
-      const offsetY = (H - (ROWS - 1) * PITCH) / 2;
+      const OX = (W - (COLS - 1) * PITCH) / 2, OY = (H - (ROWS - 1) * PITCH) / 2;
+      const MID = (ROWS - 1) / 2;
+      // Both ends taper to a point, as in Hex's rope.
+      const taper = Array.from({ length: COLS }, (_, c) => Math.pow(Math.sin(Math.PI * (0.03 + 0.94 * c / (COLS - 1))), 0.7));
 
-      let trace = new Array(COLS).fill(0);   // level per column, 0..1
-      let level = 0;                          // smoothed live level
-      let mode = "hidden";                    // recording | processing | done | hidden
-      let started = 0, lastShift = 0, frame = null;
+      // Voice per column, newest on the right, flowing left. A column is
+      // added every 28 ms (the capsule shows the last ~0.8 s), so each
+      // syllable, sudden loud word and dip is visible as its own swell.
+      // Silence adds zeros, so the rope rests as a still line.
+      let history = new Array(COLS).fill(0);
+      let level = 0;                 // live voice value, 0..1 (loudness, lifted by pitch)
+      let mode = "hidden";           // recording | processing | done | hidden
+      let phase = 0, modeStarted = 0, lastShift = 0, frame = null, lastFrame = 0;
+      let swell = new Array(COLS).fill(0);   // eased per-column amplitude
+
+      // A modern blue: dim matrix dots in a cool blue, lit dots electric blue
+      // brightening to ice white at the peaks.
+      const DIM = "rgba(120, 165, 255, 0.09)";
+      const LOW = [40, 128, 255], HIGH = [205, 230, 255];
 
       function draw(now) {
+        const dt = Math.min(0.05, lastFrame ? (now - lastFrame) / 1000 : 1 / 60);
+        lastFrame = now;
+        const since = (now - modeStarted) / 1000;
+        // The rope turns with your voice and is nearly still in silence.
+        const speed = mode === "recording" ? 0.3 + 9 * level : mode === "processing" ? 2.6 : 1;
+        phase += dt * speed;
+        const fade = mode === "done" ? Math.max(0, 1 - since / 0.2) : 1;
+        const breathe = mode === "processing" ? 0.78 + 0.22 * Math.sin(since * 4.2) : 1;
+
         ctx.clearRect(0, 0, W, H);
-        const t = (now - started) / 1000;
         for (let c = 0; c < COLS; c++) {
+          let target;
+          if (mode === "recording") target = c === COLS - 1 ? level : history[c];
+          else if (mode === "processing") target = 0.42;
+          else target = 0;
+          // Snappy: a swell rises within ~25 ms and falls within ~70 ms.
+          swell[c] += (target - swell[c]) * (1 - Math.exp(-(target > swell[c] ? 40 : 15) * dt));
+          const reach = (0.08 + 0.92 * swell[c]) * taper[c] * (MID + 0.45);
+          const a = (c / (COLS - 1)) * Math.PI * 2 * 1.2 - phase;
+          const s = Math.sin(a), depth = Math.cos(a);
+          const y1 = MID + s * reach, y2 = MID - s * reach;
           for (let r = 0; r < ROWS; r++) {
-            let lit;
-            if (mode === "recording") {
-              // Rows light outward from the centre line as the level rises.
-              const fromCentre = Math.abs(r - (ROWS - 1) / 2) / ((ROWS - 1) / 2);
-              const reach = trace[c] * 1.25;
-              lit = 0.16 + 0.84 * Math.max(0, Math.min(1, (reach - fromCentre * 0.85) * 2.2));
-            } else if (mode === "processing") {
-              const sweep = ((t * 0.9) % 1.4) * COLS - 2;
-              const d = Math.abs(c - sweep);
-              lit = 0.16 + 0.7 * Math.max(0, 1 - d / 3.2) * (0.75 + 0.25 * Math.sin(r + t * 6));
-            } else if (mode === "done") {
-              const edge = (t / 0.3) * (COLS + 3);
-              lit = c < edge - 3 ? 0.06 : c < edge ? 1 : 0.4;
-            } else lit = 0;
-            if (lit <= 0.01) continue;
-            // Resting dots are neutral; only voice energy lights them indigo.
-            const light = document.documentElement.dataset.theme === "light";
-            ctx.fillStyle = lit < 0.3
-              ? (light ? `rgba(20, 24, 33, ${(lit * 0.9).toFixed(3)})` : `rgba(255, 255, 255, ${(lit * 0.85).toFixed(3)})`)
-              : `rgba(${dotColor}, ${lit.toFixed(3)})`;
+            const n1 = Math.max(0, 1 - Math.abs(r - y1) / 0.72) * (0.68 + 0.32 * depth);
+            const n2 = Math.max(0, 1 - Math.abs(r - y2) / 0.72) * (0.68 - 0.32 * depth);
+            // The resting line is dimmer than speech, so silence reads as calm.
+            const rest = mode === "recording" ? 0.5 + 0.5 * Math.min(1, swell[c] * 3) : 1;
+            const lit = Math.min(1, Math.max(n1, n2) * breathe) * fade * rest;
+            const x = OX + c * PITCH, y = OY + r * PITCH;
+            if (lit < 0.06) {
+              if (fade < 0.05) continue;
+              ctx.fillStyle = DIM;
+              ctx.beginPath(); ctx.arc(x, y, 0.72, 0, Math.PI * 2); ctx.fill();
+              continue;
+            }
+            // Louder columns glow hotter, so loud words stand out from quiet ones.
+            const hot = Math.min(1, Math.max(0, lit * (0.35 + 0.75 * swell[c]) - 0.2) / 0.7);
+            const rgb = LOW.map((v, i) => Math.round(v + (HIGH[i] - v) * hot));
+            ctx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.2 + 0.8 * lit).toFixed(3)})`;
             ctx.beginPath();
-            ctx.arc(offsetX + c * PITCH, offsetY + r * PITCH, DOT / 2 + (lit > 0.8 ? 0.25 : 0), 0, Math.PI * 2);
+            ctx.arc(x, y, 0.72 + 0.4 * lit, 0, Math.PI * 2);
             ctx.fill();
           }
         }
@@ -146,73 +169,147 @@
 
       function loop(now) {
         if (mode === "hidden") { frame = null; return; }
-        if (mode === "recording" && now - lastShift > 55) {
-          lastShift = now;
-          trace.shift(); trace.push(level);
-        }
-        if (mode === "done" && now - started > 300) { finishHide(); return; }
+        if (mode === "recording" && now - lastShift > 28) { lastShift = now; history.shift(); history.push(level); }
+        if (mode === "done" && now - modeStarted > 210) { frame = null; close(); return; }
         draw(now);
         frame = requestAnimationFrame(loop);
       }
-      function start(newMode) {
-        mode = newMode; started = performance.now();
-        if (reduceMotion.matches && newMode !== "recording") { draw(started + 400); return; }
-        if (!frame) frame = requestAnimationFrame(loop);
+      function run(newMode) {
+        mode = newMode;
+        modeStarted = performance.now();
+        if (reduceMotion.matches) {
+          lastFrame = 0; draw(modeStarted);
+          if (newMode === "done") setTimeout(close, 60);
+          return;
+        }
+        if (!frame) { lastFrame = 0; frame = requestAnimationFrame(loop); }
       }
 
-      let pollInterval = null, frequencyPending = false;
-      async function pollFrequency() {
-        if (frequencyPending) return;
-        frequencyPending = true;
+      // ── Meter ────────────────────────────────────────────────────────────
+      // Raw input loudness in dBFS. The rope's height is measured against a
+      // rolling window that hangs from your recent loudest moment (the top
+      // 24 dB of your speech), not a fixed range, so ordinary syllable-to-
+      // syllable changes, a sudden loud word or a quiet trailing-off each
+      // move it clearly. The room's noise floor keeps silence flat.
+      // Pitch, relative to your own running average, lifts the rope on high
+      // notes and lowers it on low ones.
+      let pollTimer = null, pollSeq = 0, pollPendingSince = 0;
+      let floorDb = -55, peakDb = -30, lastPoll = 0, floorSeen = false;
+      let pitchCentre = 0, pitchLift = 0;
+      function resetMeter() { level = 0; floorSeen = false; lastPoll = 0; floorDb = -55; peakDb = -30; pitchCentre = 0; pitchLift = 0; }
+      async function pollMeter() {
+        const now = performance.now();
+        // One request at a time, but never wait forever on a lost reply:
+        // a stuck request used to freeze the pill for the rest of the session.
+        if (pollPendingSince && now - pollPendingSince < 250) return;
+        const seq = ++pollSeq;
+        pollPendingSince = now;
         try {
-          const bands = await invoke("get_frequency_bands");
-          let raw = 0;
-          for (let i = 0; i < 16; i++) if (bands[i] > raw) raw = bands[i];
-          // Perceptual loudness: map a dB window onto 0..1 so normal speech
-          // fills the scope without shouting.
-          const db = 20 * Math.log10(raw + 1e-4);
-          const target = Math.max(0, Math.min(1, (db + 40) / 37));
-          level = level + (target - level) * (target > level ? 0.65 : 0.25);
-        } catch (e) { console.error("freq error:", e); }
-        finally { frequencyPending = false; }
+          const meter = await invoke("get_pill_meter");
+          if (seq !== pollSeq || mode !== "recording") return;
+          const db = Number.isFinite(meter[0]) ? meter[0] : -100;
+          const at = performance.now();
+          const dt = Math.min(0.2, lastPoll ? (at - lastPoll) / 1000 : 0.016); lastPoll = at;
+          if (!floorSeen) { floorDb = Math.min(db - 3, -50); peakDb = floorDb + 24; floorSeen = true; }
+          // Steady room noise (within 12 dB) is learned in about two seconds;
+          // speech above that barely moves the floor.
+          if (db < floorDb) floorDb += (db - floorDb) * 0.3;
+          else floorDb += (db - floorDb < 12 ? 5 : 0.4) * dt;
+          // Recent loudest moment: jumps up at once, relaxes 6 dB a second,
+          // never closer than 18 dB to the floor.
+          peakDb = Math.max(db, peakDb - 6 * dt, floorDb + 18);
+          const bottom = Math.max(floorDb + 4, peakDb - 24);
+          let loud = Math.max(0, Math.min(1, (db - bottom) / (peakDb - bottom)));
+          loud = loud * loud * (3 - 2 * loud);   // more contrast between loud and quiet
+
+          // Pitch: an octave either side of your running pitch spans -1..1.
+          const hz = meter[17] || 0;
+          if (hz > 60 && hz < 500 && loud > 0.05) {
+            const oct = Math.log2(hz);
+            pitchCentre = pitchCentre ? pitchCentre + (oct - pitchCentre) * Math.min(1, dt * 0.5) : oct;
+            const rel = Math.max(-1, Math.min(1, (oct - pitchCentre) * 2));
+            pitchLift += (rel - pitchLift) * 0.5;
+          } else {
+            pitchLift *= 0.85;
+          }
+          const target = Math.min(1, loud * (0.82 + 0.3 * pitchLift));
+          // Fast both ways: the rope follows the voice, not an average of it.
+          level += (target - level) * (target > level ? 0.9 : 0.55);
+        } catch (e) {
+          console.error("meter error:", e);
+        } finally {
+          if (seq === pollSeq) pollPendingSince = 0;
+        }
+      }
+      function startMeter() { stopMeter(); resetMeter(); pollMeter(); pollTimer = setInterval(pollMeter, 16); }
+      function stopMeter() {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        pollSeq++; pollPendingSince = 0;
       }
 
-      function finishHide() {
+      // ── Lifecycle ────────────────────────────────────────────────────────
+      let closeTimer = null;
+      function open() {
+        if (closeTimer) { clearTimeout(closeTimer); closeTimer = null; }
+        if (pill.classList.contains("visible")) return;
+        swell.fill(0);
+        pill.className = "island";
+        void pill.offsetWidth;   // restart the open animation even mid-close
+        pill.classList.add("visible");
+      }
+      function close() {
         mode = "hidden";
+        stopMeter();
         if (frame) { cancelAnimationFrame(frame); frame = null; }
+        if (!pill.classList.contains("visible")) return;
         pill.classList.remove("visible");
         pill.classList.add("leaving");
-        setTimeout(() => { if (mode === "hidden") { pill.className = "island"; ctx.clearRect(0, 0, W, H); } }, 230);
+        if (closeTimer) clearTimeout(closeTimer);
+        closeTimer = setTimeout(() => {
+          closeTimer = null;
+          if (mode !== "hidden") return;
+          pill.className = "island";
+          ctx.clearRect(0, 0, W, H);
+        }, 230);
       }
 
       let lastPillState = "";
-      window.__setPillState = function (state, writeMode = false) {
+      function applyState(state, writeMode) {
         const key = `${state}:${writeMode}`;
         if (lastPillState === key) return;
         const previous = lastPillState.split(":")[0];
         lastPillState = key;
         writeCaption.style.display = writeMode && state !== "ready" ? "block" : "none";
         writeCaption.textContent = state === "recording" ? "Write Mode · Speak your edit · Esc cancels" : "Write Mode · Processing edit · Esc cancels";
-        if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
 
-        if (state === "recording" || state === "processing") {
-          if (!pill.classList.contains("visible")) { pill.className = "island visible"; }
-          if (state === "recording") {
-            trace = new Array(COLS).fill(0); level = 0; lastShift = 0;
-            pollFrequency();
-            pollInterval = setInterval(pollFrequency, 25);
-          }
-          start(state);
-        } else if (previous === "processing" && pill.classList.contains("visible")) {
-          start("done");
-        } else if (pill.classList.contains("visible")) {
-          finishHide();
+        if (state === "recording") {
+          open();
+          history = new Array(COLS).fill(0); lastShift = 0;
+          startMeter();
+          run("recording");
+        } else if (state === "processing") {
+          stopMeter();
+          open();
+          run("processing");
+        } else {
+          stopMeter();
+          if (!pill.classList.contains("visible")) { mode = "hidden"; return; }
+          // The rope settles to nothing, then the capsule closes to a dot.
+          if (previous === "recording" || previous === "processing") run("done");
+          else close();
         }
+      }
+
+      // Native pushes (eval) are authoritative and ordered. A periodic
+      // snapshot can be answered before a push and delivered after it, which
+      // used to bring a closed pill back for up to a second; it is applied
+      // only if no push arrived while it was in flight.
+      let pushEpoch = 0;
+      window.__setPillState = function (state, writeMode = false) {
+        pushEpoch++;
+        applyState(state, writeMode);
       };
 
-      initializeTheme().finally(() => {
-        emit("overlay-ready").catch((error) => console.error("pill readiness:", error));
-      });
 
       // Pull authoritative state after reload/resume and acknowledge that this
       // WebView is alive. The native watchdog can recreate a stalled document.
@@ -220,12 +317,13 @@
       async function syncPill() {
         if (snapshotPending) return;
         snapshotPending = true;
+        const epoch = pushEpoch;
         try {
           const snapshot = await Promise.race([
             invoke("get_overlay_snapshot"),
             new Promise((_, reject) => setTimeout(() => reject(new Error("pill state timeout")), 2000)),
           ]);
-          window.__setPillState(snapshot.state, snapshot.writeMode);
+          if (epoch === pushEpoch) applyState(snapshot.state, snapshot.writeMode);
           requestAnimationFrame(() => {
             const style = getComputedStyle(pill);
             const rect = pill.getBoundingClientRect();
@@ -236,8 +334,14 @@
         } catch (error) { console.error("pill state:", error); }
         finally { snapshotPending = false; }
       }
+      // Every second while the pill is showing; every 4 s while idle (still
+      // inside the native watchdog's 8 s heartbeat window), so an idle Onyx
+      // is not waking this window and making two IPC calls every second.
+      function scheduleSync() {
+        setTimeout(() => { void syncPill().finally(scheduleSync); }, mode === "hidden" ? 4000 : 1000);
+      }
       syncPill();
-      setInterval(syncPill, 1000);
+      scheduleSync();
       window.addEventListener("pageshow", syncPill);
       document.addEventListener("visibilitychange", syncPill);
     </script>

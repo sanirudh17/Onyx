@@ -17,7 +17,6 @@ use typr_lib::downloader;
 use typr_lib::recorder::{Recorder, RecordingState};
 use typr_lib::settings::Settings;
 use typr_lib::context_detector::{parse_category, AppRule, RunningApp};
-use typr_lib::transcribe_local;
 use typr_lib::dictionary::Dictionary;
 
 use typr_lib::history::History;
@@ -64,6 +63,8 @@ enum HotkeySource {
     Secondary,
     Write,
     CancelWrite,
+    /// The double-tap window armed by `shortcut_mode::Machine` has elapsed.
+    TapTimeout(u64),
 }
 
 /// A global-shortcut press/release tagged with the hotkey it came from.
@@ -134,6 +135,7 @@ fn validate_shortcuts(settings: &Settings) -> Result<(), String> {
     let mut keys = vec![settings.hotkey.as_str()];
     if !settings.hotkey_secondary.is_empty() { keys.push(&settings.hotkey_secondary); }
     if settings.write_enabled { keys.push(settings.write_hotkey.as_str()); }
+    if !settings.paste_last_hotkey.is_empty() { keys.push(settings.paste_last_hotkey.as_str()); }
     let mut parsed = Vec::new();
     for key in keys {
         typr_lib::hotkey::validate_accelerator(key)?;
@@ -155,12 +157,12 @@ fn register_saved_shortcuts(app: &tauri::AppHandle, state: &AppState, settings: 
     Ok(())
 }
 
-const PASTE_LAST_HOTKEY: &str = "CmdOrCtrl+Alt+V";
-
-/// Best-effort: another app owning Ctrl+Alt+V must never block dictation hotkeys.
+/// Best-effort: another app owning the paste-again shortcut must never block
+/// dictation hotkeys. An empty shortcut means the feature is off.
 fn register_paste_last(app: &tauri::AppHandle, settings: &Settings) {
-    if !settings.paste_last_enabled || app.global_shortcut().is_registered(PASTE_LAST_HOTKEY) { return; }
-    let result = app.global_shortcut().on_shortcut(PASTE_LAST_HOTKEY, |app, _, event| {
+    let key = settings.paste_last_hotkey.as_str();
+    if !settings.paste_last_enabled || key.is_empty() || app.global_shortcut().is_registered(key) { return; }
+    let result = app.global_shortcut().on_shortcut(key, |app, _, event| {
         println!("[Onyx] Paste-last shortcut {:?}", event.state);
         if event.state != ShortcutState::Released { return; }
         let state = app.state::<AppState>();
@@ -180,7 +182,7 @@ fn register_paste_last(app: &tauri::AppHandle, settings: &Settings) {
         });
     });
     match result {
-        Ok(()) => println!("[Onyx] Paste-last shortcut registered: {PASTE_LAST_HOTKEY}"),
+        Ok(()) => println!("[Onyx] Paste-last shortcut registered: {key}"),
         Err(error) => eprintln!("[Onyx] Paste-last shortcut unavailable: {error}"),
     }
 }
@@ -204,6 +206,23 @@ fn change_shortcuts(app: &tauri::AppHandle, state: &AppState, edit: impl FnOnce(
         *state.settings.lock().unwrap() = new.clone();
         Ok(new)
     })
+}
+
+#[tauri::command]
+fn set_paste_last_hotkey(app: tauri::AppHandle, state: State<AppState>, accelerator: String) -> Result<String, String> {
+    Ok(change_shortcuts(&app, &state, |s| { s.paste_last_hotkey = accelerator; s.paste_last_enabled = true; })?.paste_last_hotkey)
+}
+
+#[tauri::command]
+fn clear_paste_last_hotkey(app: tauri::AppHandle, state: State<AppState>) -> Result<(), String> {
+    change_shortcuts(&app, &state, |s| s.paste_last_hotkey.clear())?; Ok(())
+}
+
+/// Play one interface sound so Settings can preview a preset.
+#[tauri::command]
+fn preview_sound(theme: String, volume: u32, kind: String) {
+    let kind = typr_lib::sounds::Kind::parse(&kind).unwrap_or(typr_lib::sounds::Kind::Start);
+    typr_lib::sounds::play_with(&theme, volume, kind);
 }
 
 #[tauri::command]
@@ -354,6 +373,11 @@ fn reveal_main_window(app: &tauri::AppHandle) {
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+    // WebView2 is not told about native show/hide (and occluded-window
+    // backgrounding is disabled), so the page hears it from here: its polls
+    // run only while the window is really on screen.
+    use tauri::Emitter;
+    let _ = app.emit("main-window-visible", true);
 }
 #[tauri::command]
 fn get_overlay_snapshot() -> serde_json::Value { typr_lib::overlay::snapshot() }
@@ -526,6 +550,8 @@ async fn save_settings(
     let old_settings = state.settings.lock().unwrap().clone();
     settings.write_enabled = old_settings.write_enabled;
     settings.write_hotkey = old_settings.write_hotkey.clone();
+    settings.paste_last_hotkey = old_settings.paste_last_hotkey.clone();
+    settings.paste_last_enabled = old_settings.paste_last_enabled;
     let mic_changed = old_settings.microphone != settings.microphone;
     let engine_changed = old_settings.engine != settings.engine;
     let model_changed = old_settings.whisper_model != settings.whisper_model;
@@ -543,10 +569,7 @@ async fn save_settings(
     *state.settings.lock().unwrap() = settings.clone();
     // Agent cleanup: stop agents no longer selected, warm the chosen one.
     typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
-    if old_settings.paste_last_enabled != settings.paste_last_enabled {
-        if settings.paste_last_enabled { register_paste_last(&app, &settings); }
-        else { let _ = app.global_shortcut().unregister(PASTE_LAST_HOTKEY); }
-    }
+    typr_lib::sounds::configure(&settings.sound_theme, settings.sound_volume);
     if !(settings.ai_enabled && settings.ai_provider == "local") || old_settings.local_model != settings.local_model {
         typr_lib::local_llm::shutdown();
     }
@@ -583,7 +606,7 @@ async fn save_settings(
             || current.whisper_acceleration != settings_clone.whisper_acceleration { return; }
         let recorder = app_clone.state::<AppState>().recorder.clone();
         let next_engine = settings_clone.engine.clone();
-        let keep_gguf_standby = next_engine == "local" && settings_clone.whisper_acceleration != "cuda";
+        let keep_gguf_standby = false;
         let management_app = app_clone.clone();
         let management_acceleration = settings_clone.whisper_acceleration.clone();
         let idle = tokio::task::spawn_blocking(move || recorder.run_when_idle(|| {
@@ -625,11 +648,11 @@ async fn save_settings(
         match settings_clone.engine.as_str() {
             "local" => {
                 if engine_changed || model_changed || acceleration_changed {
-                    let model_path = app_dir_clone
-                        .join(transcribe_local::model_filename(&settings_clone.whisper_model));
-                    println!("[Onyx] On-demand engine/model change: ensuring Whisper server is running with {:?}", model_path);
-                    if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-                        eprintln!("[Onyx] Failed to start local Whisper HTTP server: {}", e);
+                    // Whisper runs on the GGUF backend (Vulkan GPU, else CPU) like Parakeet and Cohere.
+                    typr_lib::whisper_server::stop_server().await;
+                    let model_dir = typr_lib::whisper_gguf::model_dir(&app_dir_clone, &settings_clone.whisper_model);
+                    if typr_lib::whisper_gguf::model_files_present(&model_dir, &settings_clone.whisper_model) {
+                        typr_lib::gguf_asr::request_prewarm(&model_dir);
                     }
                 }
             }
@@ -1008,12 +1031,17 @@ fn companion_model(settings: &Settings, app_dir: &std::path::Path) -> Option<Pat
     }
 }
 
+/// The Engine page is open: preload the other local model so a switch is instant.
+#[tauri::command]
+fn engine_page_opened() { typr_lib::gguf_asr::request_companion(); }
+
 #[tauri::command]
 fn is_local_model_preparing(state: State<AppState>) -> bool {
     let settings = state.settings.lock().unwrap().clone();
     let directory = match settings.engine.as_str() {
         "parakeet" => state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model)),
         "cohere" => state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)),
+        "local" => typr_lib::whisper_gguf::model_dir(&state.app_dir, &settings.whisper_model),
         _ => return false,
     };
     typr_lib::gguf_asr::is_preparing_directory(&directory)
@@ -1025,6 +1053,7 @@ fn get_local_model_status(state: State<AppState>) -> serde_json::Value {
     let directory = match settings.engine.as_str() {
         "parakeet" => Some(state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model))),
         "cohere" => Some(state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model))),
+        "local" => Some(typr_lib::whisper_gguf::model_dir(&state.app_dir, &settings.whisper_model)),
         _ => None,
     };
     let device = directory.as_ref().and_then(|dir| typr_lib::gguf_asr::device_status(&dir.join("model.gguf")));
@@ -1037,15 +1066,28 @@ fn get_amplitude(state: State<AppState>) -> Vec<f32> {
 }
 
 #[tauri::command]
+fn get_voice_pitch(state: State<AppState>) -> f32 {
+    state.recorder.get_voice_pitch()
+}
+
+#[tauri::command]
+fn get_input_level(state: State<AppState>) -> f32 {
+    state.recorder.get_input_level()
+}
+
+#[tauri::command]
 fn get_frequency_bands(state: State<AppState>) -> Vec<f32> {
     state.recorder.get_frequency_bands()
 }
 
 #[tauri::command]
+fn get_pill_meter(state: State<AppState>) -> Vec<f32> {
+    state.recorder.get_pill_meter()
+}
+
+#[tauri::command]
 fn check_model_downloaded(state: State<AppState>, model_size: String) -> bool {
-    if transcribe_local::current_model_artifact(&model_size).is_none() { return false; }
-    let model_file = transcribe_local::model_filename(&model_size);
-    state.app_dir.join(&model_file).exists()
+    typr_lib::whisper_gguf::model_files_present(&typr_lib::whisper_gguf::model_dir(&state.app_dir, &model_size), &model_size)
 }
 
 #[tauri::command]
@@ -1143,13 +1185,11 @@ async fn delete_whisper_model(
     state: State<'_, AppState>,
     model_size: String,
 ) -> Result<(), String> {
-    if transcribe_local::current_model_artifact(&model_size).is_none() { return Err("Unknown current Whisper model.".into()); }
     if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
-    typr_lib::whisper_server::stop_server().await;
-    let model_file = transcribe_local::model_filename(&model_size);
-    let dest = state.app_dir.join(&model_file);
+    let target = typr_lib::whisper_gguf::model_dir(&state.app_dir, &model_size);
     tokio::task::spawn_blocking(move || {
-        if dest.exists() { std::fs::remove_file(&dest).map_err(|e| format!("Failed to delete model file: {e}"))?; }
+        typr_lib::gguf_asr::release_directory(&target);
+        if target.exists() { std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {e}"))?; }
         Ok(())
     }).await.map_err(|e| format!("Model removal failed: {e}"))?
 }
@@ -1188,34 +1228,11 @@ async fn download_model(
     state: State<'_, AppState>,
     model_size: String,
 ) -> Result<(), String> {
-    if transcribe_local::current_model_artifact(&model_size).is_none() { return Err("Choose a current Whisper model in Engine settings.".into()); }
-    let url = transcribe_local::model_download_url(&model_size);
-    let model_file = transcribe_local::model_filename(&model_size);
-    let dest = state.app_dir.join(&model_file);
-    if let Some(artifact) = transcribe_local::current_model_artifact(&model_size) {
-        typr_lib::whisper_server::stop_server().await;
-        downloader::download_verified_model(app.clone(), &url, &dest, artifact.bytes, artifact.sha256).await?;
-    } else {
-        downloader::download_model(app.clone(), &url, &dest).await?;
-    }
-
-    // Proactively warm the server if the just-downloaded model is the one in use,
-    // so the first local dictation isn't stalled ~15s by a cold model load.
-    let (engine, selected) = {
-        let s = state.settings.lock().unwrap();
-        (s.engine.clone(), s.whisper_model.clone())
-    };
-    if typr_lib::whisper_server::should_warm_after_download(&engine, &selected, &model_size) {
-        let app_clone = app.clone();
-        let model_path = dest.clone();
-        tauri::async_runtime::spawn(async move {
-            println!("[Onyx] Warming local Whisper server after download of {:?}", model_path);
-            if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-                eprintln!("[Onyx] Post-download warm-up failed: {}", e);
-            }
-        });
-    }
-
+    let artifact = typr_lib::whisper_gguf::artifact(&model_size);
+    let target = typr_lib::whisper_gguf::model_dir(&state.app_dir, &model_size);
+    typr_lib::gguf_asr::release_directory(&target);
+    downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
+    prewarm_local(&app);
     Ok(())
 }
 
@@ -1251,6 +1268,12 @@ fn prewarm_local(app: &tauri::AppHandle) {
         let settings = state.settings.lock().unwrap();
         (settings.engine.clone(), settings.whisper_model.clone())
     };
+    if engine == "local" {
+        let state = app.state::<AppState>();
+        let directory = typr_lib::whisper_gguf::model_dir(&state.app_dir, &model);
+        if typr_lib::whisper_gguf::model_files_present(&directory, &model) { typr_lib::gguf_asr::request_prewarm(&directory); }
+        return;
+    }
     if engine == "parakeet" || engine == "cohere" {
         let state = app.state::<AppState>();
         let settings = state.settings.lock().unwrap().clone();
@@ -1261,30 +1284,6 @@ fn prewarm_local(app: &tauri::AppHandle) {
         else { typr_lib::transcribe_parakeet::request_prewarm(&directory); }
         return;
     }
-    if engine != "local" {
-        return;
-    }
-    // Record-start counts as activity even when the server is already warm.
-    typr_lib::whisper_server::note_activity();
-
-    let model_path = app
-        .state::<AppState>()
-        .app_dir
-        .join(transcribe_local::model_filename(&model));
-    let warm_matches = typr_lib::whisper_server::warm_server_matches(
-        typr_lib::whisper_server::current_model_key().as_deref(),
-        &model_path.to_string_lossy(),
-    ) && typr_lib::whisper_server::current_backend_is_gpu() == typr_lib::whisper_runtime::uses_cuda(app);
-    if !typr_lib::whisper_server::should_prewarm(&engine, warm_matches) {
-        return;
-    }
-
-    let app_clone = app.clone();
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = typr_lib::whisper_server::ensure_running(&app_clone, &model_path).await {
-            eprintln!("[Onyx] Prewarm ensure_running failed: {}", e);
-        }
-    });
 }
 
 async fn do_write(app: &tauri::AppHandle, state: &AppState) -> Result<(), String> {
@@ -1314,6 +1313,30 @@ async fn do_write(app: &tauri::AppHandle, state: &AppState) -> Result<(), String
     }
 }
 
+/// Start a dictation from Ready: check the engine, open the mic, and quiet
+/// other apps' audio. Shared by every shortcut mode.
+fn begin_recording(app: &tauri::AppHandle, state: &AppState, source: HotkeySource) -> Result<(), String> {
+    let session_override = profile_override_for(state, source);
+    prewarm_local(app);
+    let settings = state.settings.lock().unwrap().clone();
+    if let Some(message) = typr_lib::recorder::engine_not_ready(&settings, &state.app_dir) {
+        typr_lib::recorder::notify(app, &message);
+        return Err(message);
+    }
+    let mic = settings.microphone.clone();
+    let cohere_dir = if settings.engine == "local" {
+        typr_lib::whisper_gguf::model_dir(&state.app_dir, &settings.whisper_model)
+    } else { state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)) };
+    let parakeet_dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
+    state
+        .recorder
+        .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
+    typr_lib::media_control::suppress(&settings.media_while_dictating);
+    typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
+    typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
+    Ok(())
+}
+
 async fn do_toggle_recording(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -1323,24 +1346,7 @@ async fn do_toggle_recording(
     let current_state = state.recorder.get_state();
     match current_state {
         RecordingState::Ready => {
-            let session_override = profile_override_for(state, source);
-            prewarm_local(app);
-            let settings = state.settings.lock().unwrap().clone();
-            if let Some(message) = typr_lib::recorder::engine_not_ready(&settings, &state.app_dir) {
-                typr_lib::recorder::notify(app, &message);
-                return Err(message);
-            }
-            let mic = settings.microphone.clone();
-            let cohere_dir = state
-                .app_dir
-                .join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
-            let parakeet_dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
-            state
-                .recorder
-                .start_recording(app, &mic, session_override, &settings.engine, Some(&cohere_dir), Some(&parakeet_dir), state.dictionary.lock().unwrap().recognition_terms())?;
-            typr_lib::media_control::suppress(&settings.media_while_dictating);
-            typr_lib::local_llm::prewarm(state.app_dir.clone(), &settings);
-            typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
+            begin_recording(app, state, source)?;
             Ok("recording".to_string())
         }
         RecordingState::Recording => {
@@ -1379,6 +1385,8 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
             // on a stale flag and the window never closes (bug #12).
             resync_visibility(&w);
             let _ = w.hide();
+            use tauri::Emitter;
+            let _ = app.emit("main-window-visible", false);
         }
         if !FIRST_HIDE_NOTIFIED.swap(true, Ordering::SeqCst) {
             let _ = app
@@ -1435,9 +1443,16 @@ fn main() {
 
     let app_dir = get_app_dir();
     let settings = Settings::load(&app_dir);
-    let history = History::load(&app_dir);
+    let mut history = History::load(&app_dir);
+    // Older dictations were saved without their details; fill them once from the log.
+    if history.items.iter().any(|i| i.engine.is_empty()) {
+        if let Ok(log) = std::fs::read_to_string(app_dir.join("typr.log")) {
+            if history.backfill_from_log(&log) > 0 { let _ = history.save(&app_dir); }
+        }
+    }
     let dictionary = Dictionary::load(&app_dir);
     let initial_hotkey = settings.hotkey.clone();
+    typr_lib::sounds::configure(&settings.sound_theme, settings.sound_volume);
     let runtime_settings = typr_lib::settings::RuntimeSettings {
         acceleration: Mutex::new(settings.whisper_acceleration.clone()),
     };
@@ -1495,6 +1510,10 @@ fn main() {
             get_local_model_status,
             get_amplitude,
             get_frequency_bands,
+            get_pill_meter,
+            engine_page_opened,
+            get_input_level,
+            get_voice_pitch,
             check_model_downloaded,
             download_model,
             delete_whisper_model,
@@ -1502,6 +1521,9 @@ fn main() {
             set_hotkey,
             set_write_enabled,
             set_write_hotkey,
+            set_paste_last_hotkey,
+            clear_paste_last_hotkey,
+            preview_sound,
             suspend_hotkeys,
             resume_hotkeys,
             set_secondary_hotkey,
@@ -1779,11 +1801,10 @@ fn main() {
                 let state_clone = handle_for_server.state::<AppState>();
                 let settings = state_clone.settings.lock().unwrap().clone();
                 if settings.engine == "local" {
-                    let model_path = state_clone.app_dir.join(transcribe_local::model_filename(&settings.whisper_model));
-                    println!("[Onyx] Pre-starting local Whisper HTTP server on startup with model {:?}", model_path);
-                    typr_lib::whisper_server::note_activity();
-                    if let Err(e) = typr_lib::whisper_server::ensure_running(&handle_for_server, &model_path).await {
-                        eprintln!("[Onyx] Failed to pre-start local Whisper HTTP server on startup: {}", e);
+                    let model_dir = typr_lib::whisper_gguf::model_dir(&state_clone.app_dir, &settings.whisper_model);
+                    if typr_lib::whisper_gguf::model_files_present(&model_dir, &settings.whisper_model) {
+                        println!("[Onyx] Pre-warming Whisper model on startup: {:?}", model_dir);
+                        typr_lib::gguf_asr::request_prewarm(&model_dir);
                     }
                 } else if settings.engine == "parakeet" {
                     typr_lib::gguf_asr::set_companion(companion_model(&settings, &state_clone.app_dir));
@@ -1838,6 +1859,10 @@ fn main() {
             let rx_handle = handle.clone();
             let mut hotkey_rx = hotkey_rx;
             tauri::async_runtime::spawn(async move {
+                let mut machine = typr_lib::shortcut_mode::Machine::default();
+                let shortcut_clock = std::time::Instant::now();
+                let mut timed_source = HotkeySource::Primary;
+                let mut key_down = false;
                 while let Some(hotkey_event) = hotkey_rx.recv().await {
                     let state = rx_handle.state::<AppState>();
                     if matches!(hotkey_event.source, HotkeySource::Write | HotkeySource::CancelWrite) {
@@ -1861,6 +1886,54 @@ fn main() {
                     }
                     if state.recorder.is_write_active() { continue; }
                     let mode = state.settings.lock().unwrap().recording_mode.clone();
+                    // Hold-or-double-tap and double-tap depend on timing.
+                    if let Some(timed) = typr_lib::shortcut_mode::Mode::from_setting(&mode) {
+                        let recording = state.recorder.get_state() == RecordingState::Recording;
+                        let now = shortcut_clock.elapsed().as_millis() as u64;
+                        if !matches!(hotkey_event.source, HotkeySource::TapTimeout(_)) {
+                            // Key auto-repeat sends extra presses; only an edge counts.
+                            let pressed = hotkey_event.state == ShortcutState::Pressed;
+                            if pressed && key_down { continue; }
+                            key_down = pressed;
+                            timed_source = hotkey_event.source;
+                        }
+                        let action = match (hotkey_event.source, hotkey_event.state) {
+                            (HotkeySource::TapTimeout(generation), _) => machine.timeout(generation, recording),
+                            (_, ShortcutState::Pressed) => machine.press(timed, now, recording),
+                            (_, ShortcutState::Released) => machine.release(timed, now, recording),
+                        };
+                        use typr_lib::shortcut_mode::Action;
+                        match action {
+                            Action::Nothing => {}
+                            Action::ArmTimeout { generation, after_ms } => {
+                                let tx = state.hotkey_tx.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(after_ms)).await;
+                                    let _ = tx.send(HotkeyEvent { source: HotkeySource::TapTimeout(generation), state: ShortcutState::Pressed }).await;
+                                });
+                            }
+                            Action::Start => {
+                                if state.recorder.get_state() == RecordingState::Ready {
+                                    if let Err(e) = begin_recording(&rx_handle, state.inner(), timed_source) { eprintln!("[Onyx] Start recording error: {}", e); }
+                                }
+                            }
+                            Action::Discard => {
+                                println!("[Onyx] Short tap: recording discarded");
+                                state.recorder.discard_recording(&rx_handle);
+                            }
+                            Action::Stop => {
+                                if state.recorder.get_state() == RecordingState::Recording {
+                                    let settings = state.settings.lock().unwrap().clone();
+                                    match state.recorder.stop_and_transcribe(&rx_handle, &settings, &state.history, &state.dictionary, &state.app_dir).await {
+                                        Ok(result) => println!("[Onyx] Transcription: {}", result),
+                                        Err(e) => eprintln!("[Onyx] Transcription error: {}", e),
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if matches!(hotkey_event.source, HotkeySource::TapTimeout(_)) { continue; }
                     match hotkey_event.state {
                         ShortcutState::Pressed => {
                             match mode.as_str() {
@@ -1883,9 +1956,9 @@ fn main() {
                                             continue;
                                         }
                                         let mic = settings.microphone.clone();
-                                        let cohere_dir = state
-                                            .app_dir
-                                            .join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
+                                        let cohere_dir = if settings.engine == "local" {
+                                            typr_lib::whisper_gguf::model_dir(&state.app_dir, &settings.whisper_model)
+                                        } else { state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model)) };
                                         let parakeet_dir = state.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
                                         match state.recorder.start_recording(
                                             &rx_handle,

@@ -2,19 +2,22 @@
 // recordings, the Home overview, History detail and Insights. Settings
 // behaviour stays in main.ts; this module renders and animates.
 import { invoke } from "@tauri-apps/api/core";
+import { renderKeycaps, SHORTCUT_MODES } from "./pickers";
 import {
-  Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
+  Home03Icon, TimeHalfPassIcon, Clock01Icon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon, Mail01Icon, BubbleChatIcon,
+  LeftToRightListBulletIcon, ArrowShrink02Icon, Undo02Icon, InformationCircleIcon, FileBracesIcon, FileTextIcon, Download04Icon, ArrowDown01Icon,
 } from "@hugeicons/core-free-icons";
 
 type IconNode = [string, Record<string, string | number>][];
 const ICONS = {
-  Home03Icon, TimeHalfPassIcon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
+  Home03Icon, TimeHalfPassIcon, Clock01Icon, Analytics01Icon, SparklesIcon, AudioWave01Icon, Mic02Icon, BookOpen01Icon,
   Note01Icon, Settings02Icon, SidebarLeft01Icon, Search01Icon, ArrowRight01Icon, PlayIcon, PauseIcon,
   Copy01Icon, Tick02Icon, PencilEdit02Icon, Delete02Icon, ChartIncreaseIcon, FlashIcon, Clock04Icon,
-  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon,
+  Calendar03Icon, AudioWave02Icon, CpuIcon, Mic01Icon, CloudIcon, LaptopIcon, Mail01Icon, BubbleChatIcon,
+  LeftToRightListBulletIcon, ArrowShrink02Icon, Undo02Icon, InformationCircleIcon, FileBracesIcon, FileTextIcon, Download04Icon, ArrowDown01Icon,
 } as unknown as Record<string, IconNode>;
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -80,40 +83,32 @@ function placeThumb(group: HTMLElement) {
   if (!thumb) return;
   if (!active || active.offsetWidth === 0) { thumb.style.opacity = "0"; return; }
   thumb.style.opacity = "1";
-  thumb.style.width = `${active.offsetWidth}px`;
-  thumb.style.height = `${active.offsetHeight}px`;
-  thumb.style.transform = `translate(${active.offsetLeft}px, ${active.offsetTop}px)`;
+  placeHorizontally(group, thumb, active);
 }
 
-/** The engine choice as cards: name, where it runs, and a glyph. */
-function initEngineCards() {
-  const group = document.getElementById("engine-local")?.parentElement;
-  if (!group || group.classList.contains("engine-cards")) return;
-  group.classList.add("engine-cards");
-  group.setAttribute("role", "radiogroup");
-  group.setAttribute("aria-label", "Transcription engine");
-  const meta: Record<string, [string, string]> = {
-    "engine-local": ["LaptopIcon", "On this PC · CPU · many languages"],
-    "engine-parakeet": ["AudioWave01Icon", "On this PC · GPU · live streaming"],
-    "engine-cohere": ["CpuIcon", "On this PC · GPU"],
-    "engine-cloud": ["CloudIcon", "Groq cloud · needs an API key"],
-  };
-  group.querySelectorAll<HTMLButtonElement>(".toggle-btn").forEach((button) => {
-    const [glyph, where] = meta[button.id] || ["CpuIcon", ""];
-    const name = (button.textContent || "").replace(/^Local /, "").trim();
-    const mark = el("span", "engine-card-icon"); mark.appendChild(icon(glyph, 16));
-    button.replaceChildren(mark, el("span", "engine-card-name", name), el("span", "engine-card-where", where));
-    button.setAttribute("role", "radio");
-    const sync = () => button.setAttribute("aria-checked", String(button.classList.contains("active")));
-    sync();
-    new MutationObserver(sync).observe(button, { attributes: true, attributeFilter: ["class"] });
-  });
+/**
+ * Move a segmented highlight under its option. Only the horizontal position
+ * and width come from here; the vertical position is plain CSS (top = the
+ * track's padding, height = the option's height), so the highlight and the
+ * labels are laid out and pixel-snapped together. Measuring `top` and moving
+ * it with a fractional transform used to land the highlight one device pixel
+ * above centre at 125% scale. The x offset is rounded to whole device pixels
+ * so the highlight's edges stay crisp.
+ */
+function placeHorizontally(group: HTMLElement, marker: HTMLElement, active: HTMLElement) {
+  const dpr = window.devicePixelRatio || 1;
+  const snap = (v: number) => Math.round(v * dpr) / dpr;
+  const border = parseFloat(getComputedStyle(group).borderLeftWidth) || 0;
+  const g = group.getBoundingClientRect(), r = active.getBoundingClientRect();
+  marker.style.width = `${snap(r.width)}px`;
+  marker.style.height = "";
+  marker.style.transform = `translateX(${snap(r.left - g.left - border)}px)`;
 }
 
 function initSegmented() {
   const resize = new ResizeObserver((entries) => entries.forEach((e) => placeThumb(e.target as HTMLElement)));
   document.querySelectorAll<HTMLElement>(".toggle-group").forEach((group) => {
-    if (group.classList.contains("engine-cards") || group.querySelector(":scope > .seg-thumb")) return;
+    if (group.querySelector(":scope > .seg-thumb")) return;
     const thumb = el("span", "seg-thumb");
     thumb.setAttribute("aria-hidden", "true");
     group.prepend(thumb);
@@ -139,8 +134,7 @@ export function syncSettingsMarker() {
   const marker = bar?.querySelector<HTMLElement>(".settings-tab-marker");
   const active = bar?.querySelector<HTMLElement>(".settings-tab.active");
   if (!marker || !active || active.offsetWidth === 0) return;
-  marker.style.width = `${active.offsetWidth}px`;
-  marker.style.transform = `translateX(${active.offsetLeft}px)`;
+  placeHorizontally(bar!, marker, active);
 }
 
 // ── Recordings ────────────────────────────────────────────────────────────
@@ -290,7 +284,10 @@ function waveformPlayer(id: string, fallbackSeconds: number): HTMLElement {
 
 // ── Shared helpers over history ───────────────────────────────────────────
 
-interface Item { id: string; timestamp: number; text: string; duration_secs: number; word_count: number }
+interface Item {
+  id: string; timestamp: number; text: string; duration_secs: number; word_count: number;
+  raw_text?: string; app?: string; engine?: string; processing?: string; processing_ms?: number;
+}
 const TYPING_WPM = 40;
 const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 const savedMinutes = (items: Item[]) => Math.max(0, items.reduce((n, i) => n + i.word_count / TYPING_WPM - i.duration_secs / 60, 0));
@@ -309,74 +306,61 @@ function minutesLabel(minutes: number) {
   const hours = minutes / 60;
   return `${hours < 10 ? hours.toFixed(1) : Math.round(hours)} hr`;
 }
-function relativeTime(seconds: number): string {
-  const diff = Date.now() / 1000 - seconds;
-  if (diff < 60) return "Just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)} min ago`;
-  const date = new Date(seconds * 1000);
-  if (date.toDateString() === new Date().toDateString()) return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
-}
 
 // ── Home ──────────────────────────────────────────────────────────────────
 
-function greeting(): string {
-  const hour = new Date().getHours();
-  return hour < 5 ? "Working late" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+function dayLabel(seconds: number): string {
+  const date = new Date(seconds * 1000);
+  const today = new Date();
+  if (date.toDateString() === today.toDateString()) return date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const yesterday = new Date(today); yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 function renderHome(items: Item[]) {
-  const today = dayKey(new Date());
-  const todays = items.filter((i) => dayKey(new Date(i.timestamp * 1000)) === today);
-  const set = (id: string, value: string) => { const node = document.getElementById(id); if (node) node.textContent = value; };
-  set("home-today", todays.reduce((n, i) => n + i.word_count, 0).toLocaleString());
-  set("home-saved", minutesLabel(savedMinutes(todays)));
-  const streak = streakOf(items);
-  set("home-streak", String(streak));
-  set("home-streak-unit", streak === 1 ? "day" : "days");
-  const allWords = items.reduce((n, i) => n + i.word_count, 0);
-  set("stat-words", new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(allWords));
-  set("stat-count", items.length.toLocaleString());
-  set("home-subtitle", todays.length
-    ? `${todays.length} dictation${todays.length === 1 ? "" : "s"} today`
-    : "Nothing dictated yet today");
-
   const list = document.getElementById("home-recent-list");
   if (!list) return;
   list.replaceChildren();
-  if (items.length === 0) { list.appendChild(el("p", "empty-note", "Your dictations will appear here.")); return; }
-  for (const item of items.slice(0, 30)) {
+  if (items.length === 0) {
+    const empty = el("div", "home-empty");
+    empty.append(el("p", "home-empty-title", "Nothing dictated yet"), el("p", "home-empty-hint", "Press your shortcut in any app, speak, and the text appears there. It is kept here too."));
+    list.appendChild(empty);
+    return;
+  }
+  for (const item of items.slice(0, 40)) {
     const row = el("div", "recent-row");
+    const when = el("span", "recent-time", dayLabel(item.timestamp));
+    when.title = new Date(item.timestamp * 1000).toLocaleString();
     const text = el("p", "recent-text", item.text);
-    const meta = el("span", "recent-time", relativeTime(item.timestamp));
     const actions = el("div", "recent-actions");
     if (audioIds.has(item.id)) actions.appendChild(playButton(item.id));
-    actions.appendChild(copyButton(item.text));
-    row.append(text, meta, actions);
+    actions.append(copyButton(item.text), iconButton("Delete02Icon", "Delete", () => bridge()?.delete(item.id), "danger"));
+    row.append(when, text, actions);
+    row.addEventListener("dblclick", () => {
+      window.dispatchEvent(new CustomEvent("onyx:show-page", { detail: "history" }));
+      window.dispatchEvent(new CustomEvent("onyx:select-history", { detail: item.id }));
+    });
     list.appendChild(row);
   }
 }
 
 interface SettingsView {
   hotkey: string; engine: string; parakeetModel: string; cohereModel: string; aiEnabled: boolean;
-  aiProvider: string; geminiModel: string; aiModel: string; localModel: string;
+  aiProvider: string; geminiModel: string; aiModel: string; localModel: string; recordingMode: string;
 }
 async function renderSetup() {
   let s: SettingsView;
   try { s = await invoke<SettingsView>("get_settings"); } catch { return; }
   const caps = document.getElementById("home-hotkey");
-  if (caps) {
-    caps.replaceChildren();
-    (s.hotkey || "CmdOrCtrl+Shift+Space").replace("CmdOrCtrl", "Ctrl").split("+").forEach((key, i) => {
-      if (i) caps.appendChild(el("span", "keycap-plus", "+"));
-      caps.appendChild(el("kbd", "keycap", key));
-    });
-  }
-  const engine = s.engine === "parakeet" ? `Parakeet · ${s.parakeetModel === "v3-gguf" ? "TDT v3" : "Unified English"}`
+  if (caps) renderKeycaps(caps, s.hotkey || "CmdOrCtrl+Shift+Space");
+  const engine = s.engine === "parakeet" ? `Parakeet ${s.parakeetModel === "v3-gguf" ? "TDT v3" : "Unified English"}`
     : s.engine === "cohere" ? "Cohere Transcribe" : s.engine === "cloud" ? "Groq cloud" : "Whisper";
-  const cleanup = !s.aiEnabled ? "Off" : s.aiProvider === "local" ? "On-device · S1-mini"
-    : s.aiProvider === "gemini" ? `Gemini · ${(s.geminiModel || "").replace(/^gemini-/, "")}` : `Groq · ${(s.aiModel || "").split("/").pop()}`;
+  const cleanup = !s.aiEnabled ? "Standard cleanup" : s.aiProvider === "local" ? "On-device AI cleanup"
+    : s.aiProvider === "gemini" ? "Gemini cleanup" : "Groq cleanup";
+  const mode = SHORTCUT_MODES.find((m) => m.id === s.recordingMode) || SHORTCUT_MODES[2];
   const set = (id: string, value: string) => { const node = document.getElementById(id); if (node) node.textContent = value; };
+  set("home-mode", mode.hint);
   set("home-engine", engine);
   set("home-cleanup", cleanup);
 }
@@ -392,17 +376,17 @@ function renderDetail(item: Item | null) {
   pane.replaceChildren();
   if (!item) {
     pane.classList.add("empty");
-    pane.appendChild(el("p", "empty-note", "Select a dictation to see it here."));
+    pane.appendChild(el("p", "empty-note", "Select a dictation to read it here."));
     return;
   }
   pane.classList.remove("empty");
   const when = new Date(item.timestamp * 1000);
   const head = el("header", "detail-head");
   const titles = el("div");
-  titles.append(
-    el("h3", "detail-title", when.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })),
-    el("p", "detail-sub", `${when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })} · ${relativeTime(item.timestamp)}`),
-  );
+  const ago = Date.now() / 1000 - item.timestamp;
+  const agoText = ago < 60 ? "Just now" : ago < 3600 ? `${Math.floor(ago / 60)} min ago` : ago < 86400 ? `${Math.floor(ago / 3600)} h ago` : `${Math.floor(ago / 86400)} d ago`;
+  const sub = el("p", "detail-sub", `${agoText} · ${when.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`);
+  titles.append(el("h3", "detail-title", "Dictation"), sub);
   const actions = el("div", "detail-actions");
   const body = el("div", "detail-text", item.text);
   const edit = iconButton("PencilEdit02Icon", "Edit text", () => {
@@ -428,29 +412,36 @@ function renderDetail(item: Item | null) {
   actions.append(copyButton(item.text), edit, iconButton("Delete02Icon", "Delete", () => bridge()?.delete(item.id), "danger"));
   head.append(titles, actions);
   pane.append(head);
-  const metaSlot = el("div");
-  pane.append(metaSlot);
   if (audioIds.has(item.id)) pane.appendChild(waveformPlayer(item.id, item.duration_secs));
   pane.appendChild(body);
-
-  metaSlot.replaceWith(facts(item));
+  if (item.raw_text && item.raw_text.trim() !== item.text.trim()) {
+    const raw = el("section", "detail-raw");
+    raw.append(el("h4", "detail-label", "Raw transcript"), el("p", "detail-raw-text", item.raw_text));
+    pane.appendChild(raw);
+  }
+  pane.appendChild(facts(item));
 }
 
 function facts(item: Item): HTMLElement {
-  const line = el("p", "detail-meta");
+  const table = el("dl", "detail-facts");
+  // Every dictation shows the same rows. Details Onyx started recording later
+  // are marked as such on older dictations rather than leaving rows out.
+  const row = (label: string, value: string | undefined) => {
+    const line = el("div", "fact");
+    const dd = el("dd", value ? "" : "fact-missing", value || "Not recorded");
+    if (!value) dd.title = "Onyx records this for dictations made since this update.";
+    line.append(el("dt", "", label), dd);
+    table.appendChild(line);
+  };
   const pace = item.duration_secs > 1 ? Math.round(item.word_count / (item.duration_secs / 60)) : 0;
   const kept = new Date((item.timestamp + 7 * 86400) * 1000);
-  const parts = [
-    `${item.word_count.toLocaleString()} words`,
-    clock(item.duration_secs),
-    pace ? `${pace} wpm` : "",
-    audioIds.has(item.id) ? `recording kept until ${kept.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "no recording",
-  ].filter(Boolean);
-  parts.forEach((part, i) => {
-    if (i) line.appendChild(el("span", "meta-dot", "·"));
-    line.appendChild(el("span", "", part));
-  });
-  return line;
+  row("Application", item.app);
+  row("Processing", item.processing);
+  row("Speech model", item.engine);
+  row("Length", [`${item.word_count.toLocaleString()} words`, clock(item.duration_secs), pace ? `${pace} wpm` : ""].filter(Boolean).join(" · "));
+  row("Latency", item.processing_ms ? `${item.processing_ms.toLocaleString()} ms from release to text` : undefined);
+  row("Recording", audioIds.has(item.id) ? `Kept until ${kept.toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "Not kept");
+  return table;
 }
 
 // ── Insights ──────────────────────────────────────────────────────────────
@@ -481,10 +472,15 @@ function renderInsights(items: Item[]) {
   const bests = el("section", "insight-bests");
   bests.appendChild(el("h3", "subsection-title", "Personal bests"));
   const tiles = el("div", "best-tiles");
+  // Reductions, not Math.max(...spread): safe however long the history is.
+  const mostWords = items.reduce((m, i) => Math.max(m, i.word_count), 0);
+  const dayTotals = [...perDay.values()];
+  const mostDayWords = dayTotals.reduce((m, d) => Math.max(m, d.words), 0);
+  const mostDayCount = dayTotals.reduce((m, d) => Math.max(m, d.count), 0);
   for (const [glyph, value, label] of [
-    ["AudioWave02Icon", Math.max(...items.map((i) => i.word_count)).toLocaleString(), "words in one dictation"],
-    ["ChartIncreaseIcon", Math.max(...[...perDay.values()].map((d) => d.words)).toLocaleString(), "words in a day"],
-    ["FlashIcon", String(Math.max(...[...perDay.values()].map((d) => d.count))), "dictations in a day"],
+    ["AudioWave02Icon", mostWords.toLocaleString(), "words in one dictation"],
+    ["ChartIncreaseIcon", mostDayWords.toLocaleString(), "words in a day"],
+    ["FlashIcon", String(mostDayCount), "dictations in a day"],
     ["Clock04Icon", `${hourLabel(busiest)}–${hourLabel((busiest + 1) % 24)}`, "when you dictate most"],
   ]) {
     const tile = el("div", "best-tile");
@@ -494,72 +490,72 @@ function renderInsights(items: Item[]) {
   }
   bests.appendChild(tiles);
 
-  // Activity: 18 weeks of days, deeper indigo for more words.
+  // Last 30 days: words per day as plain bars, today on the right.
   const activity = el("section", "insight-activity");
   const head = el("div", "activity-head");
+  // Longest run of consecutive days, over the whole history (not a fixed
+  // look-back window).
   const longest = (() => {
-    let best = 0, run = 0; const d = new Date(); d.setHours(0, 0, 0, 0);
-    for (let n = 0; n < 400; n++) { if (perDay.has(dayKey(d))) { run++; best = Math.max(best, run); } else run = 0; d.setDate(d.getDate() - 1); }
+    const starts = [...new Set(items.map((i) => { const d = new Date(i.timestamp * 1000); d.setHours(0, 0, 0, 0); return d.getTime(); }))].sort((a, b) => a - b);
+    let best = 0, run = 0, previous: Date | null = null;
+    for (const t of starts) {
+      const day = new Date(t);
+      const next = previous ? new Date(previous) : null;
+      next?.setDate(next.getDate() + 1);
+      run = next && dayKey(next) === dayKey(day) ? run + 1 : 1;
+      best = Math.max(best, run);
+      previous = day;
+    }
     return best;
   })();
-  head.append(el("h3", "subsection-title", `${streakOf(items)} day streak`), el("span", "activity-meta", `Longest ${longest} days`));
-  const grid = el("div", "activity-grid");
-  grid.setAttribute("role", "img");
-  const peak = Math.max(1, ...[...perDay.values()].map((d) => d.words));
-  /** Fill the grid with square days sized to the card: as many weeks as fit. */
-  const fillGrid = (cell: number, weeks: number) => {
-    const gap = Math.max(3, Math.round(cell * 0.2));
-    grid.style.gridTemplateRows = `repeat(7, ${cell}px)`;
-    grid.style.gridAutoColumns = `${cell}px`;
-    grid.style.gap = `${gap}px`;
-    grid.setAttribute("aria-label", `Daily activity over the last ${weeks} weeks`);
-    grid.replaceChildren();
-    const start = new Date(); start.setHours(0, 0, 0, 0);
-    start.setDate(start.getDate() - start.getDay() - (weeks - 1) * 7);
-    for (let w = 0; w < weeks; w++) {
-      for (let d = 0; d < 7; d++) {
-        const day = new Date(start); day.setDate(start.getDate() + w * 7 + d);
-        const square = el("span", "activity-cell");
-        const stats = perDay.get(dayKey(day));
-        if (day > new Date()) square.classList.add("future");
-        else if (stats) {
-          square.style.setProperty("--level", String(0.25 + 0.75 * Math.sqrt(stats.words / peak)));
-          square.classList.add("active");
-        }
-        square.title = `${day.toLocaleDateString(undefined, { month: "short", day: "numeric" })}: ${stats ? `${stats.words.toLocaleString()} words` : "no dictation"}`;
-        grid.appendChild(square);
-      }
-    }
-  };
-  fillGrid(14, 20);
-  // Once laid out, size the squares to the card's real width and height.
-  requestAnimationFrame(() => {
-    const boxW = grid.parentElement?.clientWidth || 0, boxH = grid.parentElement?.clientHeight || 0;
-    if (!boxW || !boxH) return;
-    const innerW = boxW - 32, innerH = boxH - 64;
-    const cell = Math.max(10, Math.min(22, Math.floor((innerH - 6 * 4) / 7)));
-    const gap = Math.max(3, Math.round(cell * 0.2));
-    const weeks = Math.max(8, Math.min(53, Math.floor((innerW + gap) / (cell + gap))));
-    fillGrid(cell, weeks);
+  const streak = streakOf(items);
+  head.append(el("h3", "subsection-title", "Last 30 days"),
+    el("span", "activity-meta", `${streak} day streak · longest ${longest}`));
+  const days: { date: Date; words: number; count: number }[] = [];
+  for (let n = 29; n >= 0; n--) {
+    const date = new Date(); date.setHours(0, 0, 0, 0); date.setDate(date.getDate() - n);
+    const day = perDay.get(dayKey(date));
+    days.push({ date, words: day?.words || 0, count: day?.count || 0 });
+  }
+  const topDay = Math.max(1, ...days.map((d) => d.words));
+  const total30 = days.reduce((n, d) => n + d.words, 0);
+  const bars30 = el("div", "day-bars");
+  bars30.setAttribute("role", "img");
+  bars30.setAttribute("aria-label", `${total30.toLocaleString()} words over the last 30 days`);
+  days.forEach((d, i) => {
+    const bar = el("span", "day-bar" + (i === days.length - 1 ? " today" : "") + (d.words ? "" : " empty"));
+    bar.style.setProperty("--h", String(d.words / topDay));
+    bar.title = `${d.date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}: ${d.words ? `${d.words.toLocaleString()} words` : "no dictation"}`;
+    bars30.appendChild(bar);
   });
-  activity.append(head, grid);
+  const dayAxis = el("div", "hour-axis");
+  const fmt = (d: Date) => d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  dayAxis.append(el("span", "", fmt(days[0].date)), el("span", "", fmt(days[15].date)), el("span", "", "Today"));
+  const sum = el("p", "activity-sum", `${total30.toLocaleString()} words · ${days.filter((d) => d.count).length} of 30 days`);
+  activity.append(head, bars30, dayAxis, sum);
 
-  // When in the day: share of dictations per hour.
+  // When in the day: the 24 hours as four parts of the day, each hour a
+  // cell shaded by how often you dictate then.
   const rhythm = el("section", "insight-hours");
-  rhythm.append(el("h3", "subsection-title", "When you dictate"));
-  const bars = el("div", "hour-bars");
-  bars.setAttribute("role", "img");
-  bars.setAttribute("aria-label", `Most dictation happens around ${hourLabel(busiest)}`);
+  const parts = [["Night", 0], ["Morning", 6], ["Afternoon", 12], ["Evening", 18]] as const;
+  const partTotals = parts.map(([, from]) => hours.slice(from, from + 6).reduce((n, v) => n + v, 0));
+  const topPart = parts[partTotals.indexOf(Math.max(...partTotals))][0].toLowerCase();
+  rhythm.append(el("h3", "subsection-title", "When you dictate"),
+    el("p", "activity-sum", `Mostly in the ${topPart}, busiest ${hourLabel(busiest)}–${hourLabel((busiest + 1) % 24)}`));
+  const clock = el("div", "hour-grid");
+  clock.setAttribute("role", "img");
+  clock.setAttribute("aria-label", `Most dictation happens around ${hourLabel(busiest)}`);
   const top = Math.max(1, ...hours);
-  hours.forEach((count, h) => {
-    const bar = el("span", "hour-bar" + (h === busiest ? " peak" : ""));
-    bar.style.setProperty("--h", String(count / top));
-    bar.title = `${hourLabel(h)}: ${count} dictation${count === 1 ? "" : "s"}`;
-    bars.appendChild(bar);
-  });
-  const axis = el("div", "hour-axis");
-  ["12 am", "6 am", "12 pm", "6 pm", ""].forEach((label) => axis.appendChild(el("span", "", label)));
-  rhythm.append(bars, axis);
+  for (const [name, from] of parts) {
+    clock.appendChild(el("span", "hour-part", name));
+    for (let h = from; h < from + 6; h++) {
+      const cell = el("span", "hour-cell" + (h === busiest ? " peak" : "") + (hours[h] ? "" : " none"), hourLabel(h).replace(/\s?(AM|PM|am|pm)/, "").trim());
+      cell.style.setProperty("--level", String(0.12 + 0.88 * Math.sqrt(hours[h] / top)));
+      cell.title = `${hourLabel(h)}: ${hours[h]} dictation${hours[h] === 1 ? "" : "s"}`;
+      clock.appendChild(cell);
+    }
+  }
+  rhythm.append(clock);
 
   const row = el("div", "insight-row");
   row.append(activity, rhythm);
@@ -571,22 +567,94 @@ let insightWidth = 0;
 
 // ── Startup ───────────────────────────────────────────────────────────────
 
+/**
+ * Segmented controls on whole device pixels. At fractional display scales
+ * (125%), a 26px control is 32.5 device pixels and usually starts mid-pixel,
+ * so its highlight and its label round in different directions and the label
+ * looks a pixel high or low depending on where the control sits. Heights and
+ * padding are set to whole device pixels (an even height, so the 12-row cap
+ * band can sit exactly centred), and each control is shifted by its sub-pixel
+ * remainder so it starts on a pixel row.
+ */
+function snapSegmented() {
+  const dpr = window.devicePixelRatio || 1;
+  const root = document.documentElement.style;
+  const height = Math.round((26 * dpr) / 2) * 2 / dpr;
+  root.setProperty("--seg-h", `${height}px`);
+  root.setProperty("--seg-pad", `${Math.round(3 * dpr) / dpr}px`);
+  root.setProperty("--seg-nudge", `${SEG_NUDGE_DEVICE_PX / dpr}px`);
+  root.setProperty("--seg-tab-nudge", `${2 / dpr}px`);
+  // Start every control on a whole device pixel, so its label's baseline
+  // rounds the same way everywhere. A relative `top` (layout, snapped with
+  // the box and its text) is used, never a `translate`: a sub-pixel
+  // transform is applied after snapping and smeared the border across two
+  // pixel rows while the highlight and labels landed elsewhere.
+  const groups = document.querySelectorAll<HTMLElement>(".toggle-group, .settings-tabs");
+  groups.forEach((g) => { g.style.translate = ""; g.style.top = ""; });
+  groups.forEach((g) => {
+    if (g.offsetParent) {
+      const top = g.getBoundingClientRect().top * dpr;
+      const frac = top - Math.round(top);
+      if (Math.abs(frac) > 0.01) g.style.top = `${-frac / dpr}px`;
+    }
+    placeThumb(g);
+  });
+  syncSettingsMarker();
+}
+/** Label shift inside a snapped segment, in device pixels (measured). */
+// With every control starting on a whole device pixel (see snapSegmented),
+// labels land within a third of a device pixel of centre at 125% (measured),
+// the closest the baseline grid allows. A nudge only moves them off it.
+const SEG_NUDGE_DEVICE_PX = 0;
+
 function init() {
   renderIcons();
-  initEngineCards();
   initSegmented();
-  const title = document.getElementById("home-title");
-  if (title) title.textContent = greeting();
   void renderSetup();
+  window.addEventListener("onyx:hotkey", () => void renderSetup());
   document.querySelectorAll<HTMLElement>("[data-goto]").forEach((button) =>
     button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("onyx:show-page", { detail: button.dataset.goto }))));
   requestAnimationFrame(() => { moveNavMarker(); syncSettingsMarker(); document.documentElement.classList.add("markers-ready"); });
   new ResizeObserver(() => { moveNavMarker(); syncSettingsMarker(); }).observe(document.body);
+  // Re-snap after layout changes: page or tab switches, resizes, scale changes, scroll ends.
+  const resnap = () => requestAnimationFrame(snapSegmented);
+  resnap();
+  window.addEventListener("resize", resnap);
+  window.addEventListener("onyx:page", resnap);
+  // Pages rearrange after they appear (settings load, rows show or hide,
+  // model lists fill in), moving the controls below to fractional positions
+  // after the page-switch snap; that left AI and Recording labels a pixel off.
+  // Re-snap whenever any settings block changes size.
+  let resnapQueued = false;
+  const queueResnap = () => {
+    if (resnapQueued) return;
+    resnapQueued = true;
+    requestAnimationFrame(() => { resnapQueued = false; snapSegmented(); });
+  };
+  const blocks = new ResizeObserver(queueResnap);
+  document.querySelectorAll<HTMLElement>(".content-section, .settings-group, .settings-list, .setting-row, .section-header")
+    .forEach((block) => blocks.observe(block));
+  document.addEventListener("click", (e) => { if ((e.target as Element)?.closest?.(".settings-tab, .toggle-btn")) resnap(); });
+  // Scrollbars: shown while an area scrolls, faded 1.5 s after it stops. Only
+  // a class on the scroller itself changes (styled through its own
+  // ::-webkit-scrollbar pseudo-elements, which nothing inherits), at the
+  // start and end of a scroll, never per frame.
+  let scrollEnd = 0;
+  const hideTimers = new WeakMap<Element, number>();
+  document.addEventListener("scroll", (e) => {
+    clearTimeout(scrollEnd); scrollEnd = window.setTimeout(resnap, 120);
+    const el = e.target instanceof Element ? e.target : document.documentElement;
+    if (!el.classList.contains("sb-on")) el.classList.add("sb-on");
+    clearTimeout(hideTimers.get(el));
+    hideTimers.set(el, window.setTimeout(() => el.classList.remove("sb-on"), 1500));
+  }, { capture: true, passive: true });
   window.addEventListener("onyx:page", (e) => {
-    if ((e as CustomEvent<string>).detail === "home") {
-      void renderSetup();
-      const t = document.getElementById("home-title"); if (t) t.textContent = greeting();
-    }
+    const page = (e as CustomEvent<string>).detail;
+    if (page === "home") void renderSetup();
+    // "Today", the streak and the 30-day window depend on the date, not
+    // only on history changes: redraw on open so a window left running past
+    // midnight never shows yesterday's numbers.
+    if (page === "insights") { renderInsights(lastInsightItems); renderIcons(document.getElementById("insights-root") || undefined); }
   });
   window.addEventListener("onyx:history", (e) => {
     const items = ((e as CustomEvent<{ items: Item[] }>).detail?.items) || [];
