@@ -155,6 +155,31 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
 const clips = new Map<string, { url: string; peaks: number[]; seconds: number }>();
 
+/**
+ * A recording's waveform outline (140 bars) and length, computed natively.
+ * The page used to download and decode the whole recording before it could
+ * draw, which left the waveform blank for about half a second after a click.
+ * Outlines are cached, and fetched ahead when the pointer rests on a row.
+ */
+const outlines = new Map<string, { peaks: number[]; seconds: number }>();
+const pendingOutlines = new Map<string, Promise<{ peaks: number[]; seconds: number }>>();
+function loadOutline(id: string) {
+  const cached = outlines.get(id);
+  if (cached) return Promise.resolve(cached);
+  let pending = pendingOutlines.get(id);
+  if (!pending) {
+    pending = invoke<[number[], number]>("history_audio_peaks", { id })
+      .then(([peaks, seconds]) => { const o = { peaks, seconds }; outlines.set(id, o); return o; })
+      .finally(() => pendingOutlines.delete(id));
+    pendingOutlines.set(id, pending);
+  }
+  return pending;
+}
+/** Warm the outline for a dictation that is about to be opened. */
+export function prefetchRecording(id: string) {
+  if (audioIds.has(id) && !outlines.has(id)) void loadOutline(id).catch(() => {});
+}
+
 /** Fetch a kept recording once: its object URL and a coarse loudness outline. */
 async function loadClip(id: string) {
   const cached = clips.get(id);
@@ -237,8 +262,11 @@ function waveformPlayer(id: string, fallbackSeconds: number): HTMLElement {
   canvas.tabIndex = 0;
   const time = el("span", "wave-time", `0:00 / ${clock(fallbackSeconds)}`);
   wrap.append(button, canvas, time);
-  let peaks: number[] = new Array(140).fill(0.12);
-  let seconds = fallbackSeconds;
+  // A cached outline draws on the very first frame; otherwise a flat
+  // placeholder shows for the few milliseconds the native outline takes.
+  const known = outlines.get(id);
+  let peaks: number[] = known ? known.peaks : new Array(140).fill(0.12);
+  let seconds = known ? known.seconds : fallbackSeconds;
   const draw = () => {
     if (!canvas.isConnected) { listeners.delete(draw); return; }
     const w = canvas.clientWidth, h = canvas.clientHeight;
@@ -277,7 +305,8 @@ function waveformPlayer(id: string, fallbackSeconds: number): HTMLElement {
     e.preventDefault();
     void seek(progressOf(id) + (e.key === "ArrowRight" ? 0.05 : -0.05));
   });
-  loadClip(id).then((clip) => { peaks = clip.peaks; seconds = clip.seconds; draw(); }).catch(() => wrap.classList.add("unavailable"));
+  // Only the outline is needed to draw; the audio itself loads on Play.
+  if (!known) loadOutline(id).then((o) => { peaks = o.peaks; seconds = o.seconds; draw(); }).catch(() => wrap.classList.add("unavailable"));
   new ResizeObserver(draw).observe(canvas);
   return wrap;
 }

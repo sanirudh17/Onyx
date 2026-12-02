@@ -40,7 +40,6 @@ function edit(entry: VocabularyEntry) {
   document.getElementById("dictionary-editor")!.classList.remove("hidden");
   editing = entry;
   input("dict-hint-word").value = entry.canonical_term;
-  input("dictionary-aliases").value = entry.aliases.join(", ");
   input("dictionary-notes").value = entry.notes;
   const select = document.getElementById("dictionary-category") as HTMLSelectElement;
   select.value = entry.category; select.dispatchEvent(new Event("change"));
@@ -75,11 +74,13 @@ export function renderVocabulary(data: VocabularyEntry[]) {
     details.append(summary,meta);
     if (e.notes) { const n = document.createElement("p"); n.textContent = e.notes; details.append(n); }
     const actions = document.createElement("div"); actions.className = "dictionary-entry-actions";
-    const enabled = document.createElement("button"); enabled.className = "btn-secondary"; enabled.textContent = e.enabled ? "Enabled" : "Disabled";
+    const enabled = document.createElement("button"); enabled.type = "button"; enabled.className = "row-action";
+    const dot = document.createElement("span"); dot.className = `status-dot${e.enabled ? " on" : ""}`; dot.setAttribute("aria-hidden", "true");
+    enabled.append(dot, document.createTextNode(e.enabled ? "Enabled" : "Disabled"));
     enabled.setAttribute("aria-pressed", String(e.enabled)); enabled.setAttribute("aria-label", `${e.enabled ? "Disable" : "Enable"} ${e.canonical_term}`);
     enabled.onclick = async () => { summary.focus(); enabled.disabled = true; try { await invoke("save_dictionary_entry", { entry: { ...e, enabled: !e.enabled } }); await hooks.reload(); } catch (err) { hooks.toast(String(err)); } finally { enabled.disabled = false; focusEntry(e.id); } };
-    const editBtn = document.createElement("button"); editBtn.className = "btn-secondary"; editBtn.textContent = "Edit"; editBtn.onclick = () => edit(e);
-    const del = document.createElement("button"); del.className = "dict-btn dict-btn-delete"; del.textContent = "Delete";
+    const editBtn = document.createElement("button"); editBtn.type = "button"; editBtn.className = "row-action"; editBtn.textContent = "Edit"; editBtn.onclick = () => edit(e);
+    const del = document.createElement("button"); del.type = "button"; del.className = "row-action danger"; del.textContent = "Delete";
     del.onclick = async () => { summary.focus(); del.disabled = true; try { await invoke("delete_dictionary_entry", { id: e.id }); if (editing?.id === e.id) resetEditor(); await hooks.reload(); focusEntry(); } catch (err) { hooks.toast(String(err)); del.disabled = false; focusEntry(e.id); } };
     actions.append(enabled, editBtn, del); row.append(details, actions); list.append(row);
   }
@@ -104,7 +105,7 @@ export function initDictionaryFeature(options: typeof hooks) {
     event.preventDefault(); const button = document.getElementById("dict-hint-add-btn") as HTMLButtonElement;
     button.disabled = true;
     try {
-      const entry = { ...(editing ?? blank()), canonical_term: input("dict-hint-word").value.trim(), aliases: input("dictionary-aliases").value.split(",").map(s => s.trim()).filter(Boolean), category: (document.getElementById("dictionary-category") as HTMLSelectElement).value, notes: input("dictionary-notes").value.trim() };
+      const entry = { ...(editing ?? blank()), canonical_term: input("dict-hint-word").value.trim(), category: (document.getElementById("dictionary-category") as HTMLSelectElement).value, notes: input("dictionary-notes").value.trim() };
       await invoke("save_dictionary_entry", { entry }); resetEditor(); await hooks.reload(); focusEntry(entry.id); hooks.toast("Dictionary saved");
     } catch (err) { document.getElementById("dictionary-error")!.textContent = String(err); } finally { button.disabled = false; }
   };

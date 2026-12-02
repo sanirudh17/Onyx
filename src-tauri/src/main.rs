@@ -926,6 +926,14 @@ fn history_audio(state: State<AppState>, id: String) -> Result<tauri::ipc::Respo
     std::fs::read(path).map(tauri::ipc::Response::new).map_err(|e| e.to_string())
 }
 
+/// The kept recording's waveform outline and length, without the audio itself.
+#[tauri::command]
+async fn history_audio_peaks(state: State<'_, AppState>, id: String) -> Result<(Vec<f32>, f32), String> {
+    let app_dir = state.app_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || typr_lib::history_audio::peaks(&app_dir, &id, 140))
+        .await.map_err(|e| e.to_string())?
+}
+
 /// Ids of History entries that still have a kept recording.
 #[tauri::command]
 fn history_audio_ids(state: State<AppState>) -> Vec<String> {
@@ -1511,6 +1519,7 @@ fn main() {
             get_amplitude,
             get_frequency_bands,
             get_pill_meter,
+            history_audio_peaks,
             engine_page_opened,
             get_input_level,
             get_voice_pitch,

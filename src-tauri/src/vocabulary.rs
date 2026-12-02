@@ -355,6 +355,12 @@ fn words(text: &str) -> Vec<String> {
 // Conservative common-word exclusion. Unknown lowercase words need a known
 // dictionary spelling; capitalization alone never makes a common word a name.
 const COMMON: &str = "a an the their there they're your you're its it's then than to too two for four from with without of on in at by as is are was were be been being have has had do does did don't not no yes and or but this that these those it i you he she we they me my our us all any some more most good better best work works working word words final keep kept quick picture team theme shot image add button cloud apple orange read write right wrong text test hello hi thanks thank meeting today tomorrow next week please want need can could will would should fix fixed spelling grammar color colour already really very make makes made remove delete save say said see show shows use used using well only another into out about before after time normal fast slow end last first new old true false while when where what how name names let let's done go get got now up down over under etc " ;
+/// Only the short curated list of everyday words, without the large lexicon
+/// (which also holds surnames and rare words).
+pub(crate) fn is_everyday(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    COMMON.split_whitespace().any(|w| w == lower)
+}
 pub(crate) fn is_common(word: &str) -> bool {
     crate::vocab_correct::is_common_word(&word.to_lowercase())
         || COMMON.split_whitespace().any(|w| w == word.to_lowercase())

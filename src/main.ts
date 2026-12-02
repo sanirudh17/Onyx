@@ -1,4 +1,4 @@
-import { audioIds, refreshAudioIds, moveNavMarker, syncSettingsMarker, icon } from "./refresh";
+import { audioIds, refreshAudioIds, moveNavMarker, syncSettingsMarker, icon, prefetchRecording } from "./refresh";
 import { renderKeycaps, initShortcutModePicker, initSoundsPicker } from "./pickers";
 import { initDictionaryFeature, renderVocabulary, syncLearningSettings, type VocabularyEntry } from "./dictionary";
 import { AI_MODEL_DEFAULT, STARTER_AI_MODELS, validAiModelId, replacementAiModel, type AiModelCatalog } from "./ai-models";
@@ -940,6 +940,7 @@ function resolveTheme(t: Theme): "light" | "dark" {
   return "dark";
 }
 
+let themeRequest = 0;
 function setTheme(theme: string) {
   const t: Theme = theme === "light" || theme === "system" ? theme : "dark";
   currentSettings.theme = t;
@@ -949,8 +950,23 @@ function setTheme(theme: string) {
     localStorage.setItem("typr-theme", t);
   } catch {}
   const resolved = resolveTheme(t);
-  document.documentElement.dataset.theme = resolved;
-  void syncMaterial(t, resolved === "light", currentSettings.acrylic !== false);
+  // Repaint the page together with the native window theme, not ahead of it:
+  // flipping the page first showed it over the old backdrop for a moment
+  // ("flashes, then switches"). Never wait more than ~120 ms, and only the
+  // latest request may paint, so quick toggles always end on the last choice.
+  const request = ++themeRequest;
+  let painted = false;
+  const paint = () => {
+    if (painted || request !== themeRequest) return;
+    painted = true;
+    requestAnimationFrame(() => { if (request === themeRequest) document.documentElement.dataset.theme = resolved; });
+  };
+  const material = syncMaterial(t, resolved === "light", currentSettings.acrylic !== false);
+  if (document.documentElement.dataset.theme === resolved) paint();
+  else {
+    void material.finally(paint);
+    window.setTimeout(paint, 120);
+  }
   themeLight.classList.toggle("active", t === "light");
   themeDark.classList.toggle("active", t === "dark");
   themeSystem.classList.toggle("active", t === "system");
@@ -2418,6 +2434,10 @@ async function loadHistory(forceFetch = true) {
 
     row.append(titleEl, timeEl, meta);
     row.addEventListener("click", () => selectHistory(item.id));
+    // Warm the recording's waveform while the pointer rests on the row (or
+    // keyboard focus arrives), so it is ready by the time the row opens.
+    row.addEventListener("pointerenter", () => prefetchRecording(item.id));
+    row.addEventListener("focus", () => prefetchRecording(item.id));
     transcriptionFeed.appendChild(row);
   }
 
@@ -2502,13 +2522,18 @@ async function loadDictionary() {
 
     const optsSpan = document.createElement("div");
     optsSpan.className = "col-opts";
-    optsSpan.textContent = entry.case_sensitive ? "Case Match" : "Fuzzy Case";
+    optsSpan.textContent = entry.case_sensitive ? "Exact case" : "Any case";
+    optsSpan.title = entry.case_sensitive
+      ? "Only expands when the capital letters match exactly"
+      : "Expands whatever the capital letters";
 
     const actions = document.createElement("div");
     actions.className = "col-action";
 
     const deleteBtn = document.createElement("button");
-    deleteBtn.className = "dict-btn dict-btn-delete";
+    deleteBtn.type = "button";
+    deleteBtn.className = "row-action danger";
+    deleteBtn.setAttribute("aria-label", `Delete the snippet ${entry.find}`);
     deleteBtn.textContent = "Delete";
     deleteBtn.onclick = async () => {
       await invoke("remove_replacement", { index });
@@ -2593,7 +2618,8 @@ async function loadAppRules() {
     actions.className = "dict-entry-actions";
 
     const deleteBtn = document.createElement("button");
-    deleteBtn.className = "dict-btn dict-btn-delete";
+    deleteBtn.type = "button";
+    deleteBtn.className = "row-action danger";
     deleteBtn.textContent = "Delete";
     deleteBtn.onclick = async () => {
       await invoke("remove_app_rule", { index });

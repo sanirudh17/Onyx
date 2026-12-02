@@ -3,6 +3,54 @@ use std::fs;
 use std::path::PathBuf;
 use regex::{RegexBuilder, escape};
 
+/// How confidently a learned mishearing can be fixed without context.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum HeardForm {
+    /// Not ordinary English ("Blint", "NPDEL", "QEN", "Gymnick") or a phrase.
+    Always,
+    /// Also an English word or a surname in the lexicon ("Klein"): fixed only
+    /// where it is written as a name, capitalised mid-sentence.
+    AsName,
+}
+
+/// None for forms that must never be fixed without context: the word itself,
+/// anything with digits or symbols, under three letters, or an everyday word
+/// such as "cloud".
+fn heard_form(heard: &str, preferred: &str) -> Option<HeardForm> {
+    let heard = heard.trim();
+    let letters = heard.chars().filter(|c| c.is_alphabetic()).count();
+    if letters < 3 || heard.eq_ignore_ascii_case(preferred.trim()) { return None; }
+    if heard.chars().any(|c| !(c.is_alphabetic() || c.is_whitespace() || c == '\'' || c == '-')) { return None; }
+    if heard.split_whitespace().count() > 1 { return Some(HeardForm::Always); }
+    if crate::vocabulary::is_everyday(heard) { return None; }
+    if crate::ai_postprocess::known_english_word(&heard.to_lowercase()) { Some(HeardForm::AsName) } else { Some(HeardForm::Always) }
+}
+
+/// The word at `start` is capitalised and follows another word in the same
+/// sentence ("available in Klein"), so it is being used as a name.
+fn capitalised_mid_sentence(text: &str, start: usize) -> bool {
+    if !text[start..].chars().next().is_some_and(char::is_uppercase) { return false; }
+    let before = text[..start].trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | ','));
+    before.chars().next_back().is_some_and(|c| c.is_alphanumeric())
+}
+
+/// The match at `start..end` is a word in prose, not part of a file name,
+/// path, address, handle or identifier.
+fn standalone_word(text: &str, start: usize, end: usize) -> bool {
+    let before = text[..start].chars().next_back();
+    let mut after = text[end..].chars();
+    let next = after.next();
+    let joined_before = before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '/' | '\\' | '_' | '-' | '@' | ':' | '#' | '$'));
+    // A full stop or colon right after is sentence punctuation only when
+    // whitespace (or the end) follows; "blint.rs" is a file name.
+    let joined_after = match next {
+        Some(c) if c.is_alphanumeric() || matches!(c, '/' | '\\' | '_' | '-' | '@') => true,
+        Some('.') | Some(':') => after.next().is_some_and(|c| !c.is_whitespace()),
+        _ => false,
+    };
+    !joined_before && !joined_after
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ReplacementEntry {
     pub find: String,
@@ -384,6 +432,49 @@ impl Dictionary {
         result
     }
 
+    /// Fix the mishearings Onyx has learned for each dictionary word ("Klein"
+    /// for Cline), on every engine and cleanup path, including on-device AI
+    /// and AI off. Previously these forms only reached Groq/Gemini cleanup as
+    /// context, so they did nothing elsewhere.
+    ///
+    /// Deliberately narrow:
+    /// - whole words or phrases only, case-insensitive, written in the
+    ///   dictionary's own spelling;
+    /// - never inside a file name, path, address or identifier
+    ///   (`test3.blint`, `klein@site.com`, `src/klein`);
+    /// - a single-word form that is an ordinary English word ("cloud" for
+    ///   Claude) is skipped: it needs context, which AI cleanup provides.
+    pub fn apply_learned_spellings(&self, text: &str) -> String {
+        let mut pairs: Vec<(String, String, HeardForm)> = Vec::new();
+        for entry in self.entries.iter().filter(|e| e.enabled) {
+            for heard in &entry.aliases {
+                if let Some(form) = heard_form(heard, &entry.canonical_term) {
+                    pairs.push((heard.split_whitespace().collect::<Vec<_>>().join(" "), entry.canonical_term.clone(), form));
+                }
+            }
+        }
+        if pairs.is_empty() { return text.to_string(); }
+        // Longest first, so a phrase wins over a word inside it.
+        pairs.sort_by_key(|(heard, _, _)| std::cmp::Reverse(heard.len()));
+        let mut result = text.to_string();
+        for (heard, preferred, form) in pairs {
+            let pattern = format!(r"\b{}\b", heard.split(' ').map(escape).collect::<Vec<_>>().join(r"[^\S\r\n]+"));
+            let Ok(re) = RegexBuilder::new(&pattern).case_insensitive(true).build() else { continue };
+            let mut out = String::with_capacity(result.len());
+            let mut cursor = 0;
+            for found in re.find_iter(&result) {
+                if !standalone_word(&result, found.start(), found.end()) { continue; }
+                if form == HeardForm::AsName && !capitalised_mid_sentence(&result, found.start()) { continue; }
+                out.push_str(&result[cursor..found.start()]);
+                out.push_str(&preferred);
+                cursor = found.end();
+            }
+            out.push_str(&result[cursor..]);
+            result = out;
+        }
+        result
+    }
+
     /// A shortcut dictated by itself is an explicit request for its saved text.
     /// Ignore only surrounding whitespace and ASR sentence punctuation; keep
     /// the entry's case setting and never infer a match from similar words.
@@ -469,6 +560,49 @@ fn preserve_case(matched: &str, replacement: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn learned_mishearings_are_fixed_everywhere_but_never_inside_names_or_ordinary_words() {
+        let entry = |term: &str, heard: &[&str]| {
+            let mut e = crate::vocabulary::Entry::manual(term.into());
+            e.aliases = heard.iter().map(|h| h.to_string()).collect();
+            e
+        };
+        let mut disabled = entry("Retired", &["Retyred"]);
+        disabled.enabled = false;
+        let dict = Dictionary { entries: vec![
+            entry("Cline", &["Klein"]), entry("Glint", &["Blint"]), entry("NPTEL", &["NPDEL"]),
+            entry("Qwen", &["QEN"]), entry("Gemini", &["Gymnick"]), entry("Claude", &["cloud"]),
+            entry("Supabase", &["supper base"]), disabled,
+        ], ..Default::default() };
+        // The real misses from history, now fixed with any engine or cleanup.
+        assert_eq!(dict.apply_learned_spellings("insufficient credits available in Klein despite"), "insufficient credits available in Cline despite");
+        assert_eq!(dict.apply_learned_spellings("those are the seven under Klein or so."), "those are the seven under Cline or so.");
+        assert_eq!(dict.apply_learned_spellings("And also Klein."), "And also Cline.");
+        assert_eq!(dict.apply_learned_spellings("Human Computer Interfaces NPDEL"), "Human Computer Interfaces NPTEL");
+        assert_eq!(dict.apply_learned_spellings("it doesn't support the QEN model"), "it doesn't support the Qwen model");
+        assert_eq!(dict.apply_learned_spellings("excluding Gymnick Canvas Extra"), "excluding Gemini Canvas Extra");
+        assert_eq!(dict.apply_learned_spellings("open blint, then Klein's docs"), "open Glint, then Cline's docs");
+        // "Klein" is also a surname and an English loanword: it is fixed only
+        // where it is written as a name, mid-sentence.
+        assert_eq!(dict.apply_learned_spellings("a klein bottle is odd"), "a klein bottle is odd");
+        assert_eq!(dict.apply_learned_spellings("Klein said hello."), "Klein said hello.");
+        assert_eq!(dict.apply_learned_spellings("store it in supper base today"), "store it in Supabase today");
+        // Names, paths, addresses and identifiers are never touched.
+        for text in ["when I press test3.blint it flashes", "edit blint.rs now", "mail klein@example.com",
+                     "open src/klein/main.ts", "the klein_bottle variable", "#klein channel"] {
+            assert_eq!(dict.apply_learned_spellings(text), text, "{text}");
+        }
+        // An ordinary word needs context, so it is left to AI cleanup.
+        assert_eq!(dict.apply_learned_spellings("Cloud computing is useful."), "Cloud computing is useful.");
+        // Disabled words, and words that only contain a heard form, stay as spoken.
+        assert_eq!(dict.apply_learned_spellings("Retyred is back"), "Retyred is back");
+        assert_eq!(dict.apply_learned_spellings("Kleinberg wrote it"), "Kleinberg wrote it");
+        // Already correct text is unchanged, and the step is idempotent.
+        let fixed = dict.apply_learned_spellings("Ask Klein about QEN.");
+        assert_eq!(fixed, "Ask Cline about Qwen.");
+        assert_eq!(dict.apply_learned_spellings(&fixed), fixed);
+    }
+
     #[test]
     fn recognition_hints_never_send_aliases_or_snippet_payloads() {
         let mut term = crate::vocabulary::Entry::manual("Veyrion".into());

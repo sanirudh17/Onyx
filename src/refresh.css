@@ -788,3 +788,43 @@ html[data-theme="light"] :is(input:not([type="range"]):focus, textarea:not(.deta
   border-color: rgba(79, 89, 196, 0.4) !important;
   box-shadow: 0 0 0 3px rgba(79, 89, 196, 0.07) !important;
 }
+
+/* ── Row actions (Dictionary, Snippets): one small, quiet button style.
+      Replaces full-size settings buttons beside a tiny red pill. ──────── */
+.row-action {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 26px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--text-secondary);
+  font: 500 12px/1 var(--font); white-space: nowrap; cursor: pointer;
+  text-box: trim-both cap alphabetic;
+  transition: background-color var(--m-out) var(--ease-out), color var(--m-out) var(--ease-out);
+}
+.row-action:hover { background: var(--wash); color: var(--text); transition-duration: var(--m-in); }
+.row-action:disabled { opacity: 0.5; cursor: default; }
+.row-action.danger:hover { background: rgba(229, 72, 77, 0.12); color: #f06469; }
+html[data-theme="light"] .row-action.danger:hover { color: #b92833; }
+.row-action .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-tertiary); flex: none; }
+.row-action .status-dot.on { background: #3fb950; }
+.dictionary-entry-actions { gap: 2px !important; }
+.replacement-row .col-action { display: flex; justify-content: flex-end; }
+
+/* ── Update banner: aligned with the page content (not over the Onyx logo),
+      with two compact buttons of the same size and the same type. ──── */
+#update-banner {
+  gap: 8px; height: 32px; padding-left: calc(204px + var(--gutter)) !important;
+  font: 500 12px/1 var(--font);
+}
+#app:has(#sidebar.collapsed) #update-banner { padding-left: calc(64px + var(--gutter)) !important; }
+#update-banner #update-banner-text { color: var(--text-secondary); margin-right: 2px; }
+#update-banner #update-banner-action, #update-banner #update-banner-dismiss {
+  height: 22px !important; min-height: 0 !important; padding: 0 10px !important;
+  border-radius: 6px; font: 500 11.5px/1 var(--font) !important; letter-spacing: 0;
+  display: inline-flex; align-items: center; justify-content: center;
+  text-box: trim-both cap alphabetic; transform: none !important; box-shadow: none !important;
+  background-image: none !important;
+}
+#update-banner #update-banner-action { border: 1px solid transparent; }
+#update-banner #update-banner-dismiss { border: 1px solid var(--hairline); background: transparent; color: var(--text-secondary); }
+#update-banner #update-banner-dismiss:hover { background: var(--wash); color: var(--text); }
+/* While an update is offered, pages start a little lower so the banner has air. */
+#app:has(#update-banner:not(.hidden)) .content-section { padding-top: 46px; }

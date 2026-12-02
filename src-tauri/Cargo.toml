@@ -1,6 +1,6 @@
 [package]
 name = "typr"
-version = "0.5.0"
+version = "0.5.1"
 description = "Onyx voice dictation with local and cloud speech recognition"
 authors = ["you"]
 edition = "2021"

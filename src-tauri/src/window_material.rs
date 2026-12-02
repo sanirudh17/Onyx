@@ -28,15 +28,34 @@ pub fn apply(hwnd: *mut std::ffi::c_void, dark: bool, wanted: bool) -> Option<&'
         let _ = set(33, 2);
         // The user's Acrylic setting and Windows' own transparency switch
         // must both allow it; otherwise the window uses its opaque surface.
-        let enabled = if wanted { enabled } else { 0 };
-        let accepted = set(38, if enabled != 0 { 3 } else { 1 }) >= 0 && enabled != 0;
+        let enabled = if wanted { enabled } else { 0 } != 0;
+        // A theme change only needs the dark/light flag above. Re-applying the
+        // backdrop type and frame made DWM rebuild the backdrop, which flashed
+        // the window transparent before the new theme appeared. Touch them
+        // only when acrylic itself turns on or off (or for a new window).
+        let key = (hwnd as usize, enabled);
+        {
+            let mut last = LAST_BACKDROP.lock().unwrap();
+            if let Some((applied, accepted)) = *last {
+                if applied == key { return accepted.then_some("system-acrylic"); }
+            }
+            *last = None;
+        }
+        let accepted = set(38, if enabled { 3 } else { 1 }) >= 0 && enabled;
         let inset = if accepted { -1 } else { 1 };
         let margins = Margins { left: inset, right: inset, top: inset, bottom: inset };
         let extended = DwmExtendFrameIntoClientArea(hwnd, &margins) >= 0;
         if accepted && !extended { let _ = set(38, 1); }
-        if accepted && extended {
+        let ok = accepted && extended;
+        *LAST_BACKDROP.lock().unwrap() = Some((key, ok));
+        if ok {
             println!("[Onyx] Desktop material: Glint system-acrylic");
             Some("system-acrylic")
         } else { None }
     }
 }
+
+/// The backdrop last applied: (window, acrylic wanted and allowed) and
+/// whether it was accepted.
+#[cfg(windows)]
+static LAST_BACKDROP: std::sync::Mutex<Option<((usize, bool), bool)>> = std::sync::Mutex::new(None);

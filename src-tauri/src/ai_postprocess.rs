@@ -1423,7 +1423,7 @@ fn spelling_equivalent(source: &str, output: &str) -> bool {
         && known_english_word(output)
 }
 
-fn known_english_word(word: &str) -> bool {
+pub(crate) fn known_english_word(word: &str) -> bool {
     if crate::vocabulary::is_common(word) || word=="typer" { return true; }
     // The compact lexicon stores many nouns only in their singular form.
     word.strip_suffix("ies").is_some_and(|stem|
@@ -1637,6 +1637,53 @@ pub const LOCAL_PARAGRAPH_TARGET_WORDS: usize = 45;
 /// two or three sentences. A piece the model already laid out (paragraphs,
 /// a list) and short pieces are left exactly as they are. Never loses or
 /// reorders text.
+/// A sentence that opens a new item of an enumeration: "A second thing…",
+/// "The next issue…", "Another problem…", "One more thing…", "Secondly…".
+fn starts_new_item(sentence: &str) -> bool {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| regex::Regex::new(concat!(
+        r"(?i)^(?:and |so |also,? |okay,? )?(?:",
+        r"(?:a |the )?(?:second|third|fourth|fifth|sixth|next|last|final|other) (?:thing|issue|point|problem|bug|item|request|change|fix|one|question|part)",
+        r"|another (?:thing|issue|point|problem|bug|item|request|change|fix|question)",
+        r"|one more (?:thing|issue|point|problem|bug|request|change|fix|question)",
+        r"|secondly|thirdly|fourthly|lastly|finally|additionally",
+        r")\b")).unwrap()).is_match(sentence.trim_start())
+}
+
+/// The on-device model sometimes starts a list correctly and then folds the
+/// next item into the previous bullet ("- First issue… A second thing here is
+/// …"). Within each bullet, a sentence that clearly opens a new item becomes
+/// its own bullet. Only list items are touched, words are never added,
+/// removed or reordered, and text without a list is returned unchanged.
+pub fn split_merged_list_items(text: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let Some(item) = line.strip_prefix("- ") else { out.push(line.to_string()); continue };
+        // Sentences end at . ! ? followed by whitespace.
+        let mut sentences: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let chars: Vec<char> = item.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            current.push(c);
+            if matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_some_and(|n| n.is_whitespace()) {
+                sentences.push(std::mem::take(&mut current));
+            }
+        }
+        if !current.trim().is_empty() { sentences.push(current); }
+        let mut bullet = String::new();
+        for sentence in sentences {
+            if !bullet.trim().is_empty() && starts_new_item(&sentence) {
+                out.push(format!("- {}", bullet.trim()));
+                bullet.clear();
+            }
+            bullet.push_str(&sentence);
+        }
+        out.push(format!("- {}", bullet.trim()));
+    }
+    let joined = out.join("\n");
+    if text.ends_with('\n') { joined + "\n" } else { joined }
+}
+
 pub fn reading_paragraphs(piece: &str) -> String {
     let piece = piece.trim();
     if piece.contains('\n') || piece.split_whitespace().count() <= LOCAL_PARAGRAPH_MAX_WORDS {
@@ -1687,7 +1734,7 @@ async fn postprocess_local(settings: &crate::settings::Settings, text: &str, sys
         }
     }
     if accepted == 0 { return Err(last_error); }
-    let paragraphs: Vec<String> = cleaned_pieces.iter().map(|p| reading_paragraphs(p)).collect();
+    let paragraphs: Vec<String> = cleaned_pieces.iter().map(|p| reading_paragraphs(&split_merged_list_items(p))).collect();
     Ok(PostprocessResult { text: join_local_pieces(&paragraphs), model: format!("local:{model}"), recovered, retried: false })
 }
 
@@ -1823,6 +1870,27 @@ mod local_piece_tests {
         assert_eq!(pieces.len(), 2);
         assert_eq!(pieces[0].split_whitespace().count(), 50);
         assert_eq!(split_for_local("Short dictation here.", LOCAL_CHUNK_WORDS).len(), 1);
+    }
+
+    #[test]
+    fn merged_list_items_are_split_without_changing_words() {
+        // The real on-device output: the second issue was folded into the first bullet.
+        let merged = "Two issues right now when switching from strong to soft:\n- In the background, switching from soft to strong, the screen kind of doesn't switch, and it flashes, then switches. A second thing here is that the videos are loading instant, but the frames take 0.5 seconds to load. Please fix it.";
+        let split = split_merged_list_items(merged);
+        assert_eq!(split, "Two issues right now when switching from strong to soft:\n- In the background, switching from soft to strong, the screen kind of doesn't switch, and it flashes, then switches.\n- A second thing here is that the videos are loading instant, but the frames take 0.5 seconds to load. Please fix it.");
+        let words = |s: &str| s.split_whitespace().filter(|w| *w != "-").map(str::to_string).collect::<Vec<_>>();
+        assert_eq!(words(&split), words(merged));
+        for (text, expect) in [
+            ("- Fix the login. Another issue is the logout button.", "- Fix the login.\n- Another issue is the logout button."),
+            ("- Update the docs. Finally, ship it.", "- Update the docs.\n- Finally, ship it."),
+            ("- And one more thing: keep it fast.", "- And one more thing: keep it fast."),
+        ] { assert_eq!(split_merged_list_items(text), expect, "{text}"); }
+        // Prose, and bullets without a new-item sentence, stay exactly as they are.
+        for text in ["A second thing here is plain prose. It has no list.",
+                     "- Buy milk. Then eggs.\n- Call Sam.",
+                     "- The second time it worked."] {
+            assert_eq!(split_merged_list_items(text), text, "{text}");
+        }
     }
 
     #[test]

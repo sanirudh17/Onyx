@@ -780,7 +780,8 @@ impl Recorder {
 
         crate::debug_log::log(app_dir, &format!("STAGE 1 [engine return]: {}", raw_text));
 
-        // Only explicitly configured Snippets rewrite text deterministically.
+        // Learned dictionary mishearings and configured Snippets are the only
+        // deterministic rewrites (see Dictionary::apply_learned_spellings).
         let (replaced, standalone_snippet) = {
             let dict = dictionary.lock().unwrap();
             let standalone = if write_session.is_none() {
@@ -788,7 +789,7 @@ impl Recorder {
             } else {
                 None
             };
-            (if write_session.is_some() { raw_text.clone() } else { standalone.clone().unwrap_or_else(|| dict.apply_replacements(&raw_text)) }, standalone)
+            (if write_session.is_some() { raw_text.clone() } else { standalone.clone().unwrap_or_else(|| dict.apply_replacements(&dict.apply_learned_spellings(&raw_text))) }, standalone)
         };
         crate::debug_log::log(app_dir, &format!("STAGE 2 [dictionary]: {}", replaced));
 
@@ -1047,7 +1048,7 @@ impl Recorder {
         // standalone expansion must not trigger another snippet.
         let final_text = if standalone_snippet.is_some() { final_text } else {
             let dict = dictionary.lock().unwrap();
-            dict.apply_replacements(&final_text)
+            dict.apply_replacements(&dict.apply_learned_spellings(&final_text))
         };
         crate::debug_log::log(app_dir, &format!("STAGE 5.5 [dictionary re-assert]: {}", final_text));
 

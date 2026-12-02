@@ -88,8 +88,8 @@ Release notes for every version are on the [Releases page](https://github.com/sa
 - Editing: *"scratch that"*, *"delete last word"*, *"all caps that"*, *"make it a list"*
 
 **Getting your words right**
-- **Dictionary**: preferred spellings, aliases, categories and context notes. They guide recognition where the engine supports vocabulary hints (Parakeet) and contextual AI cleanup on every engine.
-- **Auto-learning**: when you correct a word Onyx typed, a small prompt offers to add it to the Dictionary. Choose Yes to add it; No, Escape or waiting dismisses it.
+- **Dictionary**: type a name or word the way you want it spelled. Onyx passes your words to the speech model where the engine supports it (Parakeet) and to AI cleanup, and fixes what it has learned it mishears (for example "Klein" for Cline) on every engine and cleanup option, including on-device and with AI off. File names, paths, addresses and everyday words are never changed.
+- **Auto-learning**: when you correct a word Onyx typed, a small prompt offers to add it to the Dictionary. Choose Yes to add it and to remember what was misheard; No, Escape or waiting dismisses it.
 - **Snippets**: exact find-and-replace rules, for a word that is always misheard the same way or for expanding a shortcut such as `my email`.
 
 **History and Insights**
