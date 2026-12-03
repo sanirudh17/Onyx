@@ -21,6 +21,26 @@ pub fn path_for(app_dir: &Path, id: &str) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Set of valid history ids that currently have a kept `.wav` recording, read in
+/// one directory scan instead of per-entry `stat()` syscalls.
+pub fn existing_ids(app_dir: &Path) -> std::collections::HashSet<String> {
+    let Ok(entries) = std::fs::read_dir(directory(app_dir)) else { return std::collections::HashSet::new(); };
+    let mut ids = std::collections::HashSet::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_some_and(|e| e == "wav")
+            && entry.file_type().is_ok_and(|t| t.is_file())
+        {
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if valid_id(stem) {
+                    ids.insert(stem.to_string());
+                }
+            }
+        }
+    }
+    ids
+}
+
 pub fn save(app_dir: &Path, id: &str, pcm: &[i16]) -> Result<(), String> {
     if !valid_id(id) { return Err("Invalid history id".into()); }
     if pcm.is_empty() { return Ok(()); }
@@ -145,12 +165,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         save(&dir, "tx_1_2_3", &[0, 100, -100]).unwrap();
         assert!(path_for(&dir, "tx_1_2_3").is_some());
+        assert!(existing_ids(&dir).contains("tx_1_2_3"));
         assert!(path_for(&dir, "../evil").is_none());
         assert!(save(&dir, "../evil", &[1]).is_err());
         prune(&dir, &["tx_1_2_3".to_string()]);
         assert!(path_for(&dir, "tx_1_2_3").is_some());
         prune(&dir, &[]);
         assert!(path_for(&dir, "tx_1_2_3").is_none());
+        assert!(existing_ids(&dir).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

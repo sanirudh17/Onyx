@@ -334,10 +334,16 @@ const soundsPicker = initSoundsPicker({
 });
 const historySearch = document.getElementById("history-search") as HTMLInputElement;
 let historyQuery = "";
+let historySearchTimer = 0;
 historySearch.addEventListener("input", () => {
   historyQuery = historySearch.value;
   visibleHistoryCount = 50; // reset pagination when the query changes
-  loadHistory(false);
+  window.clearTimeout(historySearchTimer);
+  if (!historyQuery.trim()) {
+    void loadHistory(false);
+  } else {
+    historySearchTimer = window.setTimeout(() => void loadHistory(false), 90);
+  }
 });
 
 // The history the user is currently looking at: filtered if a search is
@@ -2433,6 +2439,7 @@ async function loadHistory(forceFetch = true) {
 
   // Group and render only the visible subset of items
   const itemsToRender = filtered.slice(0, visibleHistoryCount);
+  const feedFragment = document.createDocumentFragment();
   for (const item of itemsToRender) {
     const row = document.createElement("button");
     row.type = "button";
@@ -2468,7 +2475,7 @@ async function loadHistory(forceFetch = true) {
     // keyboard focus arrives), so it is ready by the time the row opens.
     row.addEventListener("pointerenter", () => prefetchRecording(item.id));
     row.addEventListener("focus", () => prefetchRecording(item.id));
-    transcriptionFeed.appendChild(row);
+    feedFragment.appendChild(row);
   }
 
   // Render a clean pagination button if there are more items remaining
@@ -2482,8 +2489,9 @@ async function loadHistory(forceFetch = true) {
       loadHistory(false); // Quick render from cache without another Tauri IPC call!
     });
     
-    transcriptionFeed.appendChild(loadMoreBtn);
+    feedFragment.appendChild(loadMoreBtn);
   }
+  transcriptionFeed.appendChild(feedFragment);
 
   if (!filtered.some((i) => i.id === selectedHistoryId)) selectHistory(filtered[0]?.id || "");
   else selectHistory(selectedHistoryId);
@@ -2822,7 +2830,10 @@ document.addEventListener("mousedown", (e) => {
 // working; the custom trigger/panel merely mirrors its value and fires
 // `change` on selection.
 // ---------------------------------------------------------------------------
+let customSelectOpen = false;
 function closeAllCustomSelects() {
+  if (!customSelectOpen) return;
+  customSelectOpen = false;
   document.querySelectorAll(".custom-select-panel").forEach((p) => p.classList.add("hidden"));
   document.querySelectorAll(".custom-select").forEach((w) => w.classList.remove("open"));
   document.querySelectorAll<HTMLButtonElement>(".custom-select-trigger").forEach((t) => t.setAttribute("aria-expanded", "false"));
@@ -2976,6 +2987,7 @@ function enhanceSelect(select: HTMLSelectElement) {
     panel.classList.remove("hidden");
     wrapper.classList.add("open");
     trigger.setAttribute("aria-expanded", "true");
+    customSelectOpen = true;
     // ensure active is visible
     panel.querySelector<HTMLElement>(".active")?.scrollIntoView({ block: "nearest" });
   };
@@ -2984,6 +2996,7 @@ function enhanceSelect(select: HTMLSelectElement) {
     wrapper.classList.remove("open");
     trigger.setAttribute("aria-expanded", "false");
     panel.querySelectorAll(".active").forEach((el) => el.classList.remove("active"));
+    customSelectOpen = false;
   };
   trigger.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -3065,7 +3078,7 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") closeAllCustomSelects();
 });
 window.addEventListener("resize", closeAllCustomSelects);
-window.addEventListener("scroll", closeAllCustomSelects, true);
+window.addEventListener("scroll", closeAllCustomSelects, { capture: true, passive: true });
 
 // Give single-line control labels their own measurable text box. This keeps
 // font leading out of flex centering and survives dynamic button text updates.

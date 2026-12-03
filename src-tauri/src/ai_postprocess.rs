@@ -298,28 +298,30 @@ pub(crate) fn repair_names(input: &str, output: &str) -> String {
     let input_names: std::collections::HashSet<String> = proper_names(input).iter().map(|n| key(n)).collect();
     let output_names: std::collections::HashSet<String> = proper_names(output).iter().map(|n| key(n)).collect();
     let input_key = key(input);
+    let a_keys: Vec<String> = a.iter().map(|w| key(w)).collect();
+    let b_keys: Vec<String> = b.iter().map(|m| key(m.as_str())).collect();
     let w = b.len() + 1;
     let mut lcs = vec![0u32; (a.len() + 1) * w];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            lcs[i * w + j] = if key(a[i]) == key(b[j].as_str()) { 1 + lcs[(i + 1) * w + j + 1] }
+            lcs[i * w + j] = if a_keys[i] == b_keys[j] { 1 + lcs[(i + 1) * w + j + 1] }
                 else { lcs[(i + 1) * w + j].max(lcs[i * w + j + 1]) };
         }
     }
     let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < a.len() || j < b.len() {
-        if i < a.len() && j < b.len() && key(a[i]) == key(b[j].as_str()) { i += 1; j += 1; continue; }
+        if i < a.len() && j < b.len() && a_keys[i] == b_keys[j] { i += 1; j += 1; continue; }
         let (i0, j0) = (i, j);
         while i < a.len() || j < b.len() {
-            if i < a.len() && j < b.len() && key(a[i]) == key(b[j].as_str()) { break; }
+            if i < a.len() && j < b.len() && a_keys[i] == b_keys[j] { break; }
             if j == b.len() || (i < a.len() && lcs[(i + 1) * w + j] >= lcs[i * w + j + 1]) { i += 1; } else { j += 1; }
         }
         if i - i0 == 1 && j - j0 == 1 {
             let (spoken, written) = (a[i0], &b[j0]);
-            let written_key = key(written.as_str());
-            let invented = output_names.contains(&written_key) && !input_key.contains(&written_key);
-            let respelled = input_names.contains(&key(spoken));
+            let written_key = &b_keys[j0];
+            let invented = output_names.contains(written_key) && !input_key.contains(written_key.as_str());
+            let respelled = input_names.contains(&a_keys[i0]);
             if invented || respelled { replacements.push((written.range(), spoken.to_string())); }
         }
     }

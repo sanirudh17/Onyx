@@ -834,8 +834,9 @@ async fn save_settings(
             if live.engine != next_engine || live.whisper_acceleration != management_acceleration { return Ok(()); }
             // Both engines share the GGUF cache. Releasing the "other" engine
             // here also evicted the selected one on every theme/style save.
-            // A different model replaces that cache during its own load.
-            if next_engine != "parakeet" && next_engine != "cohere" {
+            // Local Whisper also uses the GGUF cache, so only release when
+            // switching away from all GGUF-backed local engines (e.g. cloud).
+            if !matches!(next_engine.as_str(), "parakeet" | "cohere" | "local") {
                 typr_lib::gguf_asr::leave_for_other_engine(keep_gguf_standby);
             }
             Ok(())
@@ -1157,8 +1158,10 @@ async fn history_audio_peaks(state: State<'_, AppState>, id: String) -> Result<(
 /// Ids of History entries that still have a kept recording.
 #[tauri::command]
 fn history_audio_ids(state: State<AppState>) -> Vec<String> {
+    let existing = typr_lib::history_audio::existing_ids(&state.app_dir);
+    if existing.is_empty() { return Vec::new(); }
     let history = state.history.lock().unwrap();
-    history.items.iter().filter(|i| typr_lib::history_audio::path_for(&state.app_dir, &i.id).is_some())
+    history.items.iter().filter(|i| existing.contains(&i.id))
         .map(|i| i.id.clone()).collect()
 }
 
@@ -2046,13 +2049,19 @@ fn main() {
                     // first dictation isn't stalled ~4-6s by a cold build. Blocking/CPU-bound.
                     let model_dir = state_clone.app_dir.join(typr_lib::transcribe_parakeet::model_dir_name(&settings.parakeet_model));
                     println!("[Onyx] Pre-warming Parakeet model on startup: {:?}", model_dir);
-                    typr_lib::gguf_asr::request_prewarm(&model_dir);
+                    typr_lib::transcribe_parakeet::request_prewarm(&model_dir);
                 } else if settings.engine == "cohere" {
                     typr_lib::gguf_asr::set_companion(companion_model(&settings, &state_clone.app_dir));
                     let model_dir = state_clone.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&settings.cohere_model));
                     println!("[Onyx] Pre-warming Cohere model on startup: {:?}", model_dir);
                     typr_lib::gguf_asr::request_prewarm(&model_dir);
                 }
+                // Warm Silero VAD in the background after initial paint so the first
+                // dictation stop never stalls initializing the ONNX session.
+                tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                let _ = std::thread::Builder::new()
+                    .name("typr-vad-prewarm".into())
+                    .spawn(typr_lib::speech_detection::prewarm);
             });
 
             // Idle reaper: spin the warm local server down after IDLE_TIMEOUT of no

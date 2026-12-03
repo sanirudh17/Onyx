@@ -228,7 +228,8 @@ let playerId = "";
 let playerUrl = "";
 const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
-const clips = new Map<string, { url: string; peaks: number[]; seconds: number }>();
+const MAX_CACHED_CLIPS = 12;
+const clips = new Map<string, { url: string }>();
 
 /**
  * A recording's waveform outline (140 bars) and length, computed natively.
@@ -255,35 +256,24 @@ export function prefetchRecording(id: string) {
   if (audioIds.has(id) && !outlines.has(id)) void loadOutline(id).catch(() => {});
 }
 
-/** Fetch a kept recording once: its object URL and a coarse loudness outline. */
+/** Fetch a kept recording once and cache its object URL with bounded LRU eviction. */
 async function loadClip(id: string) {
   const cached = clips.get(id);
-  if (cached) return cached;
+  if (cached) {
+    clips.delete(id);
+    clips.set(id, cached);
+    return cached;
+  }
   const bytes = await invoke<ArrayBuffer>("history_audio", { id });
-  const view = new DataView(bytes);
-  // 16-bit mono PCM written by Onyx; find the "data" chunk.
-  let offset = 12, dataStart = 44, dataLength = bytes.byteLength - 44;
-  while (offset + 8 <= bytes.byteLength) {
-    const tag = String.fromCharCode(view.getUint8(offset), view.getUint8(offset + 1), view.getUint8(offset + 2), view.getUint8(offset + 3));
-    const size = view.getUint32(offset + 4, true);
-    if (tag === "data") { dataStart = offset + 8; dataLength = Math.min(size, bytes.byteLength - dataStart); break; }
-    offset += 8 + size + (size % 2);
-  }
-  const samples = Math.floor(dataLength / 2);
-  const buckets = 140;
-  const per = Math.max(1, Math.floor(samples / buckets));
-  const peaks: number[] = [];
-  for (let b = 0; b < buckets; b++) {
-    let sum = 0, n = 0;
-    for (let i = b * per; i < Math.min(samples, (b + 1) * per); i += 2) {
-      const v = view.getInt16(dataStart + i * 2, true) / 32768;
-      sum += v * v; n++;
+  const clip = { url: URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })) };
+  if (clips.size >= MAX_CACHED_CLIPS) {
+    for (const [oldId, oldClip] of clips) {
+      if (oldId === playerId) continue;
+      clips.delete(oldId);
+      URL.revokeObjectURL(oldClip.url);
+      break;
     }
-    peaks.push(Math.sqrt(n ? sum / n : 0));
   }
-  const sorted = [...peaks].sort((x, y) => x - y);
-  const top = Math.max(0.01, sorted[Math.floor(sorted.length * 0.95)]);
-  const clip = { url: URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })), peaks: peaks.map((p) => Math.min(1, Math.pow(p / top, 0.8))), seconds: samples / 16000 };
   clips.set(id, clip);
   return clip;
 }
@@ -308,14 +298,23 @@ const progressOf = (id: string) => (playerId === id && player && player.duration
 export function playButton(id: string): HTMLButtonElement {
   const button = el("button", "play-btn");
   button.type = "button";
+  let lastPlaying: boolean | null = null;
+  let lastProgress = "";
   const paint = () => {
     if (!button.isConnected) { listeners.delete(paint); return; }
     const playing = isPlaying(id);
-    button.classList.toggle("playing", playing);
-    button.setAttribute("aria-label", playing ? "Pause recording" : "Play recording");
-    button.title = playing ? "Pause" : "Play recording";
-    button.replaceChildren(icon(playing ? "PauseIcon" : "PlayIcon", 14));
-    button.style.setProperty("--progress", String(progressOf(id)));
+    if (playing !== lastPlaying) {
+      lastPlaying = playing;
+      button.classList.toggle("playing", playing);
+      button.setAttribute("aria-label", playing ? "Pause recording" : "Play recording");
+      button.title = playing ? "Pause" : "Play recording";
+      button.replaceChildren(icon(playing ? "PauseIcon" : "PlayIcon", 14));
+    }
+    const progress = String(progressOf(id));
+    if (progress !== lastProgress) {
+      lastProgress = progress;
+      button.style.setProperty("--progress", progress);
+    }
   };
   listeners.add(paint);
   button.addEventListener("click", (e) => { e.stopPropagation(); playToggle(id).catch(() => { button.disabled = true; button.title = "This recording is no longer available"; }); });
@@ -342,31 +341,56 @@ function waveformPlayer(id: string, fallbackSeconds: number): HTMLElement {
   const known = outlines.get(id);
   let peaks: number[] = known ? known.peaks : new Array(140).fill(0.12);
   let seconds = known ? known.seconds : fallbackSeconds;
+  let cachedTheme: string | undefined;
+  let playedColor = "#5e6ad2";
+  let restColor = "rgba(255,255,255,0.22)";
+  let lastTimeText = time.textContent || "";
+  let lastAriaVal = "";
+  let resizeObserver: ResizeObserver | null = null;
   const draw = () => {
-    if (!canvas.isConnected) { listeners.delete(draw); return; }
+    if (!canvas.isConnected) {
+      listeners.delete(draw);
+      resizeObserver?.disconnect();
+      return;
+    }
     const w = canvas.clientWidth, h = canvas.clientHeight;
     if (!w || !h) return;
     const dpr = window.devicePixelRatio || 1;
-    if (canvas.width !== Math.round(w * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr); }
+    const targetW = Math.round(w * dpr), targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) { canvas.width = targetW; canvas.height = targetH; }
     const ctx = canvas.getContext("2d")!;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const styles = getComputedStyle(canvas);
-    const played = styles.getPropertyValue("--wave-played").trim() || "#5e6ad2";
-    const rest = styles.getPropertyValue("--wave-rest").trim() || "rgba(255,255,255,0.22)";
+    const theme = document.documentElement.dataset.theme ?? "";
+    if (theme !== cachedTheme) {
+      cachedTheme = theme;
+      const styles = getComputedStyle(canvas);
+      playedColor = styles.getPropertyValue("--wave-played").trim() || "#5e6ad2";
+      restColor = styles.getPropertyValue("--wave-rest").trim() || "rgba(255,255,255,0.22)";
+    }
     const progress = progressOf(id);
     const gap = 1.5, bar = Math.max(1, (w - gap * (peaks.length - 1)) / peaks.length);
-    peaks.forEach((p, i) => {
-      const x = i * (bar + gap);
-      const bh = Math.max(2, p * (h - 4));
-      ctx.fillStyle = (i + 0.5) / peaks.length <= progress ? played : rest;
+    const radius = Math.min(bar / 2, 1.5);
+    const split = Math.floor(progress * peaks.length + 0.5);
+    const drawRange = (from: number, to: number, color: string) => {
+      if (from >= to) return;
+      ctx.fillStyle = color;
       ctx.beginPath();
-      ctx.roundRect(x, (h - bh) / 2, bar, bh, Math.min(bar / 2, 1.5));
+      for (let i = from; i < to; i++) {
+        const x = i * (bar + gap);
+        const bh = Math.max(2, peaks[i] * (h - 4));
+        ctx.roundRect(x, (h - bh) / 2, bar, bh, radius);
+      }
       ctx.fill();
-    });
+    };
+    const clampedSplit = Math.max(0, Math.min(peaks.length, split));
+    drawRange(0, clampedSplit, playedColor);
+    drawRange(clampedSplit, peaks.length, restColor);
     const current = playerId === id && player ? player.currentTime : 0;
-    time.textContent = `${clock(current)} / ${clock(seconds)}`;
-    canvas.setAttribute("aria-valuenow", String(Math.round(progress * 100)));
+    const nextTime = `${clock(current)} / ${clock(seconds)}`;
+    if (nextTime !== lastTimeText) { lastTimeText = nextTime; time.textContent = nextTime; }
+    const nextAria = String(Math.round(progress * 100));
+    if (nextAria !== lastAriaVal) { lastAriaVal = nextAria; canvas.setAttribute("aria-valuenow", nextAria); }
   };
   listeners.add(draw);
   const seek = async (fraction: number) => {
@@ -382,7 +406,8 @@ function waveformPlayer(id: string, fallbackSeconds: number): HTMLElement {
   });
   // Only the outline is needed to draw; the audio itself loads on Play.
   if (!known) loadOutline(id).then((o) => { peaks = o.peaks; seconds = o.seconds; draw(); }).catch(() => wrap.classList.add("unavailable"));
-  new ResizeObserver(draw).observe(canvas);
+  resizeObserver = new ResizeObserver(draw);
+  resizeObserver.observe(canvas);
   return wrap;
 }
 

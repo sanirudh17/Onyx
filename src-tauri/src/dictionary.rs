@@ -1,7 +1,33 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
-use regex::{RegexBuilder, escape};
+use std::sync::{Mutex, OnceLock};
+use regex::{Regex, RegexBuilder, escape};
+
+/// Bounded compiled-regex cache so snippet and learned-spelling passes don't
+/// recompile identical patterns on every dictation. Keyed by `(pattern,
+/// case_insensitive)` so mutations to `Dictionary` never see stale entries.
+fn compile_cached_regex(pattern: &str, case_insensitive: bool) -> Result<Regex, regex::Error> {
+    const MAX_ENTRIES: usize = 256;
+    static CACHE: OnceLock<Mutex<HashMap<(String, bool), Regex>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(re) = guard.get(&(pattern.to_string(), case_insensitive)) {
+            return Ok(re.clone());
+        }
+    }
+    let compiled = RegexBuilder::new(pattern)
+        .case_insensitive(case_insensitive)
+        .build()?;
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_ENTRIES {
+            guard.clear();
+        }
+        guard.insert((pattern.to_string(), case_insensitive), compiled.clone());
+    }
+    Ok(compiled)
+}
 
 /// How confidently a learned mishearing can be fixed without context.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -407,15 +433,11 @@ impl Dictionary {
                 }
             }
 
-            if let Ok(re) = RegexBuilder::new(&regex_str)
-                .case_insensitive(!entry.case_sensitive)
-                .build()
-            {
+            if let Ok(re) = compile_cached_regex(&regex_str, !entry.case_sensitive) {
                 // A snippet may contain its own trigger ("check" -> "check the
                 // folder"). The post-AI reassertion must not expand it twice.
                 let protected: Vec<_> = if entry.replace.is_empty() { Vec::new() }
-                    else { RegexBuilder::new(&escape(&entry.replace))
-                        .case_insensitive(!entry.case_sensitive).build().unwrap()
+                    else { compile_cached_regex(&escape(&entry.replace), !entry.case_sensitive).unwrap()
                         .find_iter(&result).map(|m| m.range()).collect() };
                 result = re.replace_all(&result, |caps: &regex::Captures| {
                     let matched = caps.get(0).unwrap();
@@ -459,7 +481,7 @@ impl Dictionary {
         let mut result = text.to_string();
         for (heard, preferred, form) in pairs {
             let pattern = format!(r"\b{}\b", heard.split(' ').map(escape).collect::<Vec<_>>().join(r"[^\S\r\n]+"));
-            let Ok(re) = RegexBuilder::new(&pattern).case_insensitive(true).build() else { continue };
+            let Ok(re) = compile_cached_regex(&pattern, true) else { continue };
             let mut out = String::with_capacity(result.len());
             let mut cursor = 0;
             for found in re.find_iter(&result) {
@@ -485,9 +507,7 @@ impl Dictionary {
             let words: Vec<_> = entry.find.split_whitespace().map(escape).collect();
             if words.is_empty() { continue; }
             let pattern = format!(r"\A(?:{})[.!?]*\z", words.join(r"[^\S\r\n]+"));
-            if let Ok(re) = RegexBuilder::new(&pattern)
-                .case_insensitive(!entry.case_sensitive).build()
-            {
+            if let Ok(re) = compile_cached_regex(&pattern, !entry.case_sensitive) {
                 if re.is_match(text.trim()) { return Some(entry.replace.clone()); }
             }
         }

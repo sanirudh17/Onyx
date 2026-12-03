@@ -132,6 +132,8 @@
         const breathe = mode === "processing" ? 0.78 + 0.22 * Math.sin(since * 4.2) : 1;
 
         ctx.clearRect(0, 0, W, H);
+        const dimX = [];
+        const dimY = [];
         for (let c = 0; c < COLS; c++) {
           let target;
           if (mode === "recording") target = c === COLS - 1 ? level : history[c];
@@ -151,19 +153,29 @@
             const lit = Math.min(1, Math.max(n1, n2) * breathe) * fade * rest;
             const x = OX + c * PITCH, y = OY + r * PITCH;
             if (lit < 0.06) {
-              if (fade < 0.05) continue;
-              ctx.fillStyle = DIM;
-              ctx.beginPath(); ctx.arc(x, y, 0.72, 0, Math.PI * 2); ctx.fill();
+              if (fade >= 0.05) { dimX.push(x); dimY.push(y); }
               continue;
             }
             // Louder columns glow hotter, so loud words stand out from quiet ones.
             const hot = Math.min(1, Math.max(0, lit * (0.35 + 0.75 * swell[c]) - 0.2) / 0.7);
-            const rgb = LOW.map((v, i) => Math.round(v + (HIGH[i] - v) * hot));
-            ctx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.2 + 0.8 * lit).toFixed(3)})`;
+            const cr = Math.round(LOW[0] + (HIGH[0] - LOW[0]) * hot);
+            const cg = Math.round(LOW[1] + (HIGH[1] - LOW[1]) * hot);
+            const cb = Math.round(LOW[2] + (HIGH[2] - LOW[2]) * hot);
+            ctx.fillStyle = `rgba(${cr}, ${cg}, ${cb}, ${(0.2 + 0.8 * lit).toFixed(3)})`;
             ctx.beginPath();
             ctx.arc(x, y, 0.72 + 0.4 * lit, 0, Math.PI * 2);
             ctx.fill();
           }
+        }
+        if (dimX.length) {
+          ctx.fillStyle = DIM;
+          ctx.beginPath();
+          for (let i = 0; i < dimX.length; i++) {
+            const x = dimX[i], y = dimY[i];
+            ctx.moveTo(x + 0.72, y);
+            ctx.arc(x, y, 0.72, 0, Math.PI * 2);
+          }
+          ctx.fill();
         }
       }
 

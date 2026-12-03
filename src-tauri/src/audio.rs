@@ -365,85 +365,110 @@ impl AudioRecorder {
         let meter_gain = self.meter_gain.clone();
         let stream_errored = self.stream_errored.clone();
 
+        // Precompute FFT constants and reusable scratch buffers once before opening
+        // the real-time audio stream so the callback performs zero heap allocations
+        // and holds `samples.lock()` only long enough to append and copy the tail.
+        const FFT_SIZE: usize = 4096;
+        const NUM_BANDS: usize = 16;
+        let hann_window: Vec<f32> = (0..FFT_SIZE)
+            .map(|i| 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (FFT_SIZE - 1) as f32).cos()))
+            .collect();
+        let band_bins: [(usize, usize); NUM_BANDS] = std::array::from_fn(|band| {
+            let min_freq = 80.0f32;
+            let max_freq = 500.0f32;
+            let band_min_freq = min_freq * (max_freq / min_freq).powf(band as f32 / NUM_BANDS as f32);
+            let band_max_freq = min_freq * (max_freq / min_freq).powf((band + 1) as f32 / NUM_BANDS as f32);
+            let start_bin = (band_min_freq * FFT_SIZE as f32 / sample_rate as f32).round() as usize;
+            let end_bin = (band_max_freq * FFT_SIZE as f32 / sample_rate as f32).round() as usize;
+            (start_bin, end_bin.max(start_bin + 1).min(FFT_SIZE / 2))
+        });
+        let ch = (channels as usize).max(1);
+        let mut fft_mono = vec![0.0f32; FFT_SIZE];
+        let mut mags = vec![0.0f32; FFT_SIZE / 2];
+
         let stream = device
             .build_input_stream(
                 &config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    let mut buf = samples.lock().unwrap();
-                    buf.extend_from_slice(data);
-
-                    let rms = (data.iter().map(|&x| x * x).sum::<f32>() / data.len() as f32).sqrt();
-                    input_db.store((20.0 * (rms + 1e-6).log10()).to_bits(), std::sync::atomic::Ordering::Relaxed);
-                    let gain = *meter_gain.lock().unwrap();
-                    let normalized_amp = (rms * gain * 8.0).min(1.0);
-
-                    let mut ring = amplitude_ring.lock().unwrap();
-                    let mut idx = amplitude_index.lock().unwrap();
-                    ring[*idx] = normalized_amp;
-                    *idx = (*idx + 1) % ring.len();
-                    
-                    let fft_size = 4096;
-                    let buf_len = buf.len();
                     let should_update_fft = {
                         let mut divider = fft_callback_divider.lock().unwrap();
                         *divider = (*divider + 1) % 4;
                         *divider == 0
                     };
 
-                    if should_update_fft && buf_len >= fft_size {
+                    let has_fft_window = {
+                        let mut buf = samples.lock().unwrap();
+                        buf.extend_from_slice(data);
+                        let needed = FFT_SIZE * ch;
+                        if should_update_fft && buf.len() >= needed {
+                            let window_start = buf.len() - needed;
+                            if ch == 1 {
+                                fft_mono.copy_from_slice(&buf[window_start..]);
+                            } else {
+                                let inv_ch = 1.0 / ch as f32;
+                                for (dst, frame) in fft_mono.iter_mut().zip(buf[window_start..].chunks_exact(ch)) {
+                                    *dst = frame.iter().sum::<f32>() * inv_ch;
+                                }
+                            }
+                            true
+                        } else {
+                            false
+                        }
+                    };
+
+                    let rms = if data.is_empty() {
+                        0.0
+                    } else {
+                        (data.iter().map(|&x| x * x).sum::<f32>() / data.len() as f32).sqrt()
+                    };
+                    input_db.store((20.0 * (rms + 1e-6).log10()).to_bits(), std::sync::atomic::Ordering::Relaxed);
+                    let gain = *meter_gain.lock().unwrap();
+                    let normalized_amp = (rms * gain * 8.0).min(1.0);
+
+                    {
+                        let mut ring = amplitude_ring.lock().unwrap();
+                        let mut idx = amplitude_index.lock().unwrap();
+                        ring[*idx] = normalized_amp;
+                        *idx = (*idx + 1) % ring.len();
+                    }
+
+                    if has_fft_window {
                         let mut buffer = fft_buffer.lock().unwrap();
-                        let window_start = buf_len - fft_size;
-                        for i in 0..fft_size {
-                            let window = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / (fft_size - 1) as f32).cos());
-                            buffer[i] = Complex::new(buf[window_start + i] * window, 0.0);
-                        }
-                        
-                        fft.process(&mut buffer);
-                        
-                        let num_bands = 16;
-                        let mut bands = frequency_bands.lock().unwrap();
-                        
-                        let min_freq = 80.0f32;
-                        let max_freq = 500.0f32;
-                        
                         let mut block_energy = 0.0f32;
-                        for i in 0..fft_size {
-                            let val = buf[window_start + i];
+                        for i in 0..FFT_SIZE {
+                            let val = fft_mono[i];
                             block_energy += val * val;
+                            buffer[i] = Complex::new(val * hann_window[i], 0.0);
                         }
-                        let block_rms = (block_energy / fft_size as f32).sqrt();
-                        let mags: Vec<f32> = buffer[..fft_size / 2].iter().map(|c| c.norm()).collect();
-                        let voiced = if block_rms > 0.003 { estimate_pitch(&mags, sample_rate as f32, fft_size) } else { None };
+
+                        fft.process(&mut buffer);
+
+                        let block_rms = (block_energy / FFT_SIZE as f32).sqrt();
+                        for (dst, c) in mags.iter_mut().zip(buffer[..FFT_SIZE / 2].iter()) {
+                            *dst = c.norm();
+                        }
+                        let voiced = if block_rms > 0.003 { estimate_pitch(&mags, sample_rate as f32, FFT_SIZE) } else { None };
                         pitch_hz.store(voiced.unwrap_or(0.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
-                        
-                        let mut amplitudes = vec![0.0; num_bands];
-                        
-                        for band in 0..num_bands {
-                            let band_min_freq = min_freq * (max_freq / min_freq).powf(band as f32 / num_bands as f32);
-                            let band_max_freq = min_freq * (max_freq / min_freq).powf((band + 1) as f32 / num_bands as f32);
-                            
-                            let start_bin = (band_min_freq * fft_size as f32 / sample_rate as f32).round() as usize;
-                            let end_bin = (band_max_freq * fft_size as f32 / sample_rate as f32).round() as usize;
-                            let end_bin = end_bin.max(start_bin + 1).min(fft_size / 2);
-                            
+
+                        let mut amplitudes = [0.0f32; NUM_BANDS];
+                        for (band, &(start_bin, end_bin)) in band_bins.iter().enumerate() {
                             let mut energy = 0.0f32;
                             for bin in start_bin..end_bin {
                                 energy += buffer[bin].norm_sqr();
                             }
-                            
                             amplitudes[band] = energy.sqrt();
                         }
-                        
+
                         // Spatial smoothing to make the bars move together seamlessly.
-                        let mut smoothed_amplitudes = vec![0.0; num_bands];
+                        let mut smoothed_amplitudes = [0.0f32; NUM_BANDS];
                         let mut block_max = 0.0001f32;
 
-                        for i in 0..num_bands {
+                        for i in 0..NUM_BANDS {
                             let mut val = amplitudes[i] * 0.4;
                             if i > 0 { val += amplitudes[i - 1] * 0.2; }
                             if i > 1 { val += amplitudes[i - 2] * 0.1; }
-                            if i + 1 < num_bands { val += amplitudes[i + 1] * 0.2; }
-                            if i + 2 < num_bands { val += amplitudes[i + 2] * 0.1; }
+                            if i + 1 < NUM_BANDS { val += amplitudes[i + 1] * 0.2; }
+                            if i + 2 < NUM_BANDS { val += amplitudes[i + 2] * 0.1; }
 
                             smoothed_amplitudes[i] = val;
                             if val > block_max {
@@ -471,7 +496,8 @@ impl AudioRecorder {
                         let noise_gate = 0.003;
                         let is_speaking = block_rms > noise_gate;
 
-                        for band in 0..num_bands {
+                        let mut bands = frequency_bands.lock().unwrap();
+                        for band in 0..NUM_BANDS {
                             let target = if is_speaking {
                                 let normalized = smoothed_amplitudes[band] / agc;
                                 let shape = normalized.powi(2); // rounded peak, not harsh spikes

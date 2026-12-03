@@ -15,18 +15,7 @@ pub fn confidently_silent_chunk(samples: &[f32], sample_rate: u32) -> bool {
         && matches!(contains_speech(samples, sample_rate), Ok(false))
 }
 
-pub fn contains_speech(samples: &[f32], sample_rate: u32) -> Result<bool, String> {
-    if samples.is_empty() || sample_rate == 0 { return Ok(false); }
-    let mut audio = crate::audio::resample(samples, sample_rate, 16_000);
-    if audio.iter().any(|x| !x.is_finite()) { return Err("Non-finite capture samples".into()); }
-    crate::audio::remove_dc_offset(&mut audio);
-    crate::audio::highpass_50hz(&mut audio, 16_000);
-    if audio.iter().all(|x| x.abs() < 1e-7) { return Ok(false); }
-    // Only this analysis copy is normalized. Recognition receives the whole
-    // capture, including soft onsets/endings and all pauses, unchanged here.
-    crate::audio::normalize_target_rms(&mut audio, 16_000, 0.08, 200.0);
-    crate::audio::apply_tanh_limiter(&mut audio, 0.75, 0.95);
-    let mut guard = DETECTOR.lock().map_err(|_| "Speech detector lock failed")?;
+fn ensure_detector(guard: &mut Option<sherpa_onnx::VoiceActivityDetector>) -> Result<&sherpa_onnx::VoiceActivityDetector, String> {
     if guard.is_none() {
         let directory = dirs::cache_dir().ok_or("No local cache directory")?.join("Typr/speech-detection");
         std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
@@ -47,7 +36,31 @@ pub fn contains_speech(samples: &[f32], sample_rate: u32) -> Result<bool, String
         *guard = Some(sherpa_onnx::VoiceActivityDetector::create(&config, 1.0)
             .ok_or("Could not initialize local speech detector")?);
     }
-    let detector = guard.as_ref().unwrap();
+    Ok(guard.as_ref().unwrap())
+}
+
+/// Initialize the cached Silero VAD session off the dictation hot path.
+/// Safe to call from a background thread at startup; errors are ignored so
+/// `contains_speech` falls back to lazy initialization on demand.
+pub fn prewarm() {
+    if let Ok(mut guard) = DETECTOR.lock() {
+        let _ = ensure_detector(&mut guard);
+    }
+}
+
+pub fn contains_speech(samples: &[f32], sample_rate: u32) -> Result<bool, String> {
+    if samples.is_empty() || sample_rate == 0 { return Ok(false); }
+    let mut audio = crate::audio::resample(samples, sample_rate, 16_000);
+    if audio.iter().any(|x| !x.is_finite()) { return Err("Non-finite capture samples".into()); }
+    crate::audio::remove_dc_offset(&mut audio);
+    crate::audio::highpass_50hz(&mut audio, 16_000);
+    if audio.iter().all(|x| x.abs() < 1e-7) { return Ok(false); }
+    // Only this analysis copy is normalized. Recognition receives the whole
+    // capture, including soft onsets/endings and all pauses, unchanged here.
+    crate::audio::normalize_target_rms(&mut audio, 16_000, 0.08, 200.0);
+    crate::audio::apply_tanh_limiter(&mut audio, 0.75, 0.95);
+    let mut guard = DETECTOR.lock().map_err(|_| "Speech detector lock failed")?;
+    let detector = ensure_detector(&mut guard)?;
     detector.reset();
     for chunk in audio.chunks(512) {
         detector.accept_waveform(chunk);

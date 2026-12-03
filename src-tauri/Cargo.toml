@@ -59,3 +59,8 @@ windows = { version = "0.61", features = ["Win32_UI_Accessibility", "Win32_Syste
 [patch.crates-io]
 transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "7045d1c0fe7cee37747b2792977421d435e75fca" }
 transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "7045d1c0fe7cee37747b2792977421d435e75fca" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
