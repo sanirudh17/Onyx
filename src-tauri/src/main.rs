@@ -556,7 +556,7 @@ fn reveal_main_window_inner(app: &tauri::AppHandle, from_tray: bool) {
                 } else {
                     resync_visibility(&window);
                 }
-                if was_maximized {
+                if was_maximized || unsafe { IsZoomed(hwnd) } != 0 {
                     let _ = window.unmaximize();
                 }
                 center_window_sync(hwnd);
@@ -1610,20 +1610,24 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
         &format!("[Onyx] Close requested (background_mode: {})", background),
     );
     if background {
-        // Hide to tray, keep running so the hotkey still works.
-        REVEAL_GENERATION.fetch_add(1, Ordering::SeqCst);
-        if let Some(w) = app.get_webview_window("main") {
-            // Re-sync tao's cached VISIBLE flag first — otherwise hide() silently no-ops
-            // on a stale flag and the window never closes (bug #12).
-            resync_visibility(&w);
-            let _ = w.hide();
-            #[cfg(windows)]
-            if let Ok(hwnd) = w.hwnd() {
-                set_window_cloaked(hwnd.0 as _, false);
+        // Hide to tray on the UI thread so resync_visibility(), hide(), and
+        // uncloaking execute synchronously in order without racing Tao's proxy.
+        let h = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            REVEAL_GENERATION.fetch_add(1, Ordering::SeqCst);
+            if let Some(w) = h.get_webview_window("main") {
+                // Re-sync tao's cached VISIBLE flag first — otherwise hide() silently no-ops
+                // on a stale flag and the window never closes (bug #12).
+                resync_visibility(&w);
+                let _ = w.hide();
+                #[cfg(windows)]
+                if let Ok(hwnd) = w.hwnd() {
+                    set_window_cloaked(hwnd.0 as _, false);
+                }
+                use tauri::Emitter;
+                let _ = h.emit("main-window-visible", false);
             }
-            use tauri::Emitter;
-            let _ = app.emit("main-window-visible", false);
-        }
+        });
         if !FIRST_HIDE_NOTIFIED.swap(true, Ordering::SeqCst) {
             let _ = app
                 .notification()
@@ -1902,12 +1906,15 @@ fn main() {
                         let h = app.handle().clone();
                         tauri::async_runtime::spawn(async move {
                             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-                            if let Some(win) = h.get_webview_window("main") {
-                                if !win.is_visible().unwrap_or(true) {
-                                    println!("[Onyx] Safety valve: showing main window after timeout");
-                                    reveal_main_window(&h);
+                            let h_main = h.clone();
+                            let _ = h.run_on_main_thread(move || {
+                                if let Some(win) = h_main.get_webview_window("main") {
+                                    if !win.is_visible().unwrap_or(true) {
+                                        println!("[Onyx] Safety valve: showing main window after timeout");
+                                        reveal_main_window(&h_main);
+                                    }
                                 }
-                            }
+                            });
                         });
                     }
 

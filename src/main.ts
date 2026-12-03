@@ -461,9 +461,9 @@ navItems.forEach((item) => {
 
 const SETTINGS_PANELS = ["general", "commands", "appearance"];
 const RAPID_SWITCH_MS = 260;
-let lastPageSwitchAt = 0;
-let lastPanelSwitchAt = 0;
-let lastCompanionRequestAt = 0;
+let lastPageSwitchAt = -Infinity;
+let lastPanelSwitchAt = -Infinity;
+let lastCompanionRequestAt = -Infinity;
 
 document.getElementById("content")?.addEventListener("animationend", (e) => {
   const target = e.target as HTMLElement | null;
@@ -721,6 +721,7 @@ async function loadSettings() {
   }
 }
 
+let micsPopulated = false;
 async function populateMics() {
   const mics = await invoke<MicDevice[]>("list_microphones");
   const previous = currentSettings.microphone;
@@ -732,6 +733,7 @@ async function populateMics() {
     micSelect.appendChild(option);
   });
   micSelect.value = previous;
+  micsPopulated = true;
   syncCustomSelectDisplay(micSelect);
 }
 
@@ -1163,7 +1165,9 @@ async function checkModelStatus() {
 }
 
 async function saveSettings() {
-  currentSettings.microphone = micSelect.value;
+  if (micsPopulated && micSelect.options.length > 0) {
+    currentSettings.microphone = micSelect.value;
+  }
   currentSettings.whisperModel = modelSelect.value;
   // Both key inputs are mirrored, so either is authoritative; syncing here keeps a save
   // triggered by some other control from writing back a stale value.

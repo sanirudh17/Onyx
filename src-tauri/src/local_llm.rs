@@ -158,6 +158,7 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
     #[cfg(windows)] { use std::os::windows::process::CommandExt; command.creation_flags(0x0800_0000); }
     let child = command.spawn().map_err(|e| format!("Could not start the local AI runtime: {e}"))?;
     let _ = std::fs::write(pid_file(app_dir), child.id().to_string());
+    mark_used();
     *SERVER.lock().unwrap() = Some(Running { child, port, model_id: model.id });
     let started = Instant::now();
     loop {
@@ -177,14 +178,15 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
 pub fn shutdown() { if let Ok(mut guard) = SERVER.lock() { *guard = None; } }
 
 /// Stop an idle `llama-server` ONLY when running on DC laptop battery so the
-/// dGPU can power-gate. On AC power this is a no-op; the next record-start
-/// re-warms the server automatically.
+/// dGPU can power-gate. On AC power this is a no-op; never interrupts an active
+/// startup/warm-up (`STARTING` held); the next record-start re-warms automatically.
 pub fn reap_idle_on_battery(threshold: Duration) {
     if !crate::model_cache::on_battery() || !idle_for(threshold) { return; }
-    let running = SERVER.lock().ok().is_some_and(|g| g.is_some());
-    if running {
+    let Ok(_guard) = STARTING.try_lock() else { return };
+    if !idle_for(threshold) { return; }
+    let stopped = SERVER.lock().ok().and_then(|mut g| g.take());
+    if stopped.is_some() {
         println!("[Onyx] On battery & idle >= {}s — stopping local AI server so GPU can sleep", threshold.as_secs());
-        shutdown();
     }
 }
 

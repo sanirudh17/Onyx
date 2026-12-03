@@ -98,7 +98,7 @@ Release notes for every version are on the [Releases page](https://github.com/sa
 - **Home** shows your totals and most recent dictations; **Insights** shows time saved against typing, personal bests, the last 30 days and when in the day you dictate.
 
 **Light in the background**
-- With the window hidden in the tray, Onyx stays near idle: background checks pause, the sound output sleeps after a short silence, and only the selected speech model stays resident.
+- With the window hidden in the tray, Onyx stays near idle: background checks pause, the sound output sleeps after a short silence, and on laptop battery idle GPU models also sleep after ten minutes of inactivity (staying resident while plugged in).
 - Glass (acrylic) window background, light and dark themes, and start on Windows login.
 
 ---

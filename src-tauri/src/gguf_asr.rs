@@ -415,14 +415,18 @@ pub const BATTERY_GPU_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::f
 pub fn try_release_idle() {
     let on_battery = crate::model_cache::on_battery();
     if let Ok(mut cache) = MODEL.try_lock() {
-        if cache.as_ref().is_some_and(|m| {
+        let evict_device = cache.as_ref().and_then(|m| {
             let idle = m.last_run.unwrap_or(m.loaded_at).elapsed();
-            idle_release_due_for_power(m.device_type, Some(idle), on_battery)
-        }) {
-            if on_battery {
+            idle_release_due_for_power(m.device_type, Some(idle), on_battery).then_some(m.device_type)
+        });
+        if let Some(device_type) = evict_device {
+            if on_battery && matches!(device_type, DeviceType::Gpu | DeviceType::Igpu) {
                 println!("[Onyx] On battery & idle >= {}s — releasing GGUF model so GPU can sleep", BATTERY_GPU_IDLE_TIMEOUT.as_secs());
             }
             *cache = None;
+            if let Ok(mut ready) = WARM_READY.try_lock() {
+                *ready = None;
+            }
         }
     }
 }

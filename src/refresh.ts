@@ -230,6 +230,7 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((fn) => fn());
 const MAX_CACHED_CLIPS = 12;
 const clips = new Map<string, { url: string }>();
+const pendingClips = new Map<string, Promise<{ url: string }>>();
 
 /**
  * A recording's waveform outline (140 bars) and length, computed natively.
@@ -257,25 +258,38 @@ export function prefetchRecording(id: string) {
 }
 
 /** Fetch a kept recording once and cache its object URL with bounded LRU eviction. */
-async function loadClip(id: string) {
+function loadClip(id: string) {
   const cached = clips.get(id);
   if (cached) {
     clips.delete(id);
     clips.set(id, cached);
-    return cached;
+    return Promise.resolve(cached);
   }
-  const bytes = await invoke<ArrayBuffer>("history_audio", { id });
-  const clip = { url: URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })) };
-  if (clips.size >= MAX_CACHED_CLIPS) {
-    for (const [oldId, oldClip] of clips) {
-      if (oldId === playerId) continue;
-      clips.delete(oldId);
-      URL.revokeObjectURL(oldClip.url);
-      break;
-    }
+  let pending = pendingClips.get(id);
+  if (!pending) {
+    pending = invoke<ArrayBuffer>("history_audio", { id })
+      .then((bytes) => {
+        const clip = { url: URL.createObjectURL(new Blob([bytes], { type: "audio/wav" })) };
+        const existing = clips.get(id);
+        if (existing) {
+          URL.revokeObjectURL(clip.url);
+          return existing;
+        }
+        if (clips.size >= MAX_CACHED_CLIPS) {
+          for (const [oldId, oldClip] of clips) {
+            if (oldId === playerId) continue;
+            clips.delete(oldId);
+            URL.revokeObjectURL(oldClip.url);
+            break;
+          }
+        }
+        clips.set(id, clip);
+        return clip;
+      })
+      .finally(() => pendingClips.delete(id));
+    pendingClips.set(id, pending);
   }
-  clips.set(id, clip);
-  return clip;
+  return pending;
 }
 
 async function playToggle(id: string) {
@@ -695,7 +709,8 @@ function renderInsights(items: Item[]) {
 }
 
 let lastInsightItems: Item[] = [];
-let insightsRenderedItems: Item[] | null = null;
+let insightsHistoryVersion = 0;
+let insightsRenderedVersion = -1;
 let insightsRenderedDay = "";
 let lastSnappedDpr = 0;
 
@@ -703,10 +718,10 @@ function syncInsightsIfVisible() {
   const section = document.getElementById("section-insights");
   if (!section?.classList.contains("active")) return;
   const today = dayKey(new Date());
-  if (insightsRenderedItems === lastInsightItems && insightsRenderedDay === today) return;
+  if (insightsRenderedVersion === insightsHistoryVersion && insightsRenderedDay === today) return;
   renderInsights(lastInsightItems);
   renderIcons(document.getElementById("insights-root") || undefined);
-  insightsRenderedItems = lastInsightItems;
+  insightsRenderedVersion = insightsHistoryVersion;
   insightsRenderedDay = today;
 }
 
@@ -809,6 +824,7 @@ function init() {
     renderHome(items);
     renderIcons(document.getElementById("section-home") || undefined);
     lastInsightItems = items;
+    insightsHistoryVersion++;
     syncInsightsIfVisible();
   });
   window.addEventListener("onyx:history-select", (e) => renderDetail((e as CustomEvent<Item | null>).detail));
