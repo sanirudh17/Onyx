@@ -169,11 +169,24 @@ pub async fn ensure_server(app_dir: &Path, id: &str) -> Result<u16, String> {
     }
     // First request compiles GPU kernels (~7 s); do it now, not on a dictation.
     let _ = request(port, &control_line("semi-formal", "prose", "general"), "warm up the model", Duration::from_secs(60)).await;
+    mark_used();
     println!("[Onyx] Local AI model {} ready in {}ms", model.id, started.elapsed().as_millis());
     Ok(port)
 }
 
 pub fn shutdown() { if let Ok(mut guard) = SERVER.lock() { *guard = None; } }
+
+/// Stop an idle `llama-server` ONLY when running on DC laptop battery so the
+/// dGPU can power-gate. On AC power this is a no-op; the next record-start
+/// re-warms the server automatically.
+pub fn reap_idle_on_battery(threshold: Duration) {
+    if !crate::model_cache::on_battery() || !idle_for(threshold) { return; }
+    let running = SERVER.lock().ok().is_some_and(|g| g.is_some());
+    if running {
+        println!("[Onyx] On battery & idle >= {}s — stopping local AI server so GPU can sleep", threshold.as_secs());
+        shutdown();
+    }
+}
 
 fn pid_file(app_dir: &Path) -> PathBuf { root(app_dir).join("server.pid") }
 

@@ -8,11 +8,41 @@ pub fn expired() -> bool { ACTIVITY.get().is_some_and(|last| last.lock().unwrap(
 pub fn should_release(selected: &str, cached: &str, idle_expired: bool) -> bool {
     selected != cached || idle_expired
 }
+/// True only when the machine is confirmed running on DC battery power.
+/// Desktops, plugged-in laptops, and unknown power states return `false` so
+/// AC-powered GPU residency is never disturbed.
+#[cfg(windows)]
+pub fn on_battery() -> bool {
+    #[repr(C)]
+    struct SystemPowerStatus {
+        ac_line_status: u8,
+        battery_flag: u8,
+        battery_life_percent: u8,
+        system_status_flag: u8,
+        battery_life_time: u32,
+        battery_full_life_time: u32,
+    }
+    extern "system" {
+        fn GetSystemPowerStatus(lp_system_power_status: *mut SystemPowerStatus) -> i32;
+    }
+    let mut status = SystemPowerStatus {
+        ac_line_status: 255,
+        battery_flag: 0,
+        battery_life_percent: 255,
+        system_status_flag: 0,
+        battery_life_time: u32::MAX,
+        battery_full_life_time: u32::MAX,
+    };
+    unsafe { GetSystemPowerStatus(&mut status) != 0 && status.ac_line_status == 0 }
+}
+#[cfg(not(windows))]
+pub fn on_battery() -> bool { false }
+
 pub fn reap(selected: &str) {
     crate::gguf_asr::reap_standby();
     let idle = expired();
     if selected != "parakeet" && selected != "cohere" && selected != "local" { crate::transcribe_parakeet::try_release_active_model(); }
-    else if idle { crate::gguf_asr::try_release_idle(); }
+    else if idle || on_battery() { crate::gguf_asr::try_release_idle(); }
 }
 #[cfg(test)] mod tests {
     use super::*;

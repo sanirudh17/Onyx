@@ -124,15 +124,6 @@ const cohereModelSelect = document.getElementById("cohere-model-select") as HTML
 const cohereDownloadBtn = document.getElementById("cohere-download-btn") as HTMLButtonElement;
 const cohereDeleteBtn = document.getElementById("cohere-delete-btn") as HTMLButtonElement;
 const localSettings = document.getElementById("local-settings")!;
-const whisperHardware = document.getElementById("whisper-hardware-settings")!;
-const whisperAcceleration = document.getElementById("whisper-acceleration") as HTMLSelectElement;
-const cudaDownload = document.getElementById("cuda-download-btn") as HTMLButtonElement;
-const cudaDelete = document.getElementById("cuda-delete-btn") as HTMLButtonElement;
-const cudaStatus = document.getElementById("cuda-runtime-status")!;
-let cudaInstalled = false;
-let cudaPresent = false;
-let cudaDownloading = false;
-let cudaDeleting = false;
 const cloudSettings = document.getElementById("cloud-settings")!;
 const modelSelect = document.getElementById("model-select") as HTMLSelectElement;
 const downloadBtn = document.getElementById("download-btn")!;
@@ -499,10 +490,14 @@ function showPage(target: string) {
   if (target === "settings") syncSettingsMarker();
   // Preload the other local engine only when a switch is likely (throttled
   // so rapid tab clicks don't spawn redundant background preload threads).
-  if (target === "engine" && now - lastCompanionRequestAt > 5000) {
-    lastCompanionRequestAt = now;
-    void invoke("engine_page_opened").catch(() => {});
+  if (target === "engine") {
+    void refreshLocalPreparation();
+    if (now - lastCompanionRequestAt > 5000) {
+      lastCompanionRequestAt = now;
+      void invoke("engine_page_opened").catch(() => {});
+    }
   }
+  if (target === "ai" && currentSettings?.aiProvider === "local") void refreshLocalModel();
   if (target === "ai" || target === "recording") void refreshAiModels();
 }
 function showSettingsPanel(panel: string) {
@@ -635,52 +630,32 @@ let currentSettings: Settings;
 
 async function loadSettings() {
   currentSettings = await invoke<Settings>("get_settings");
-  // Establish native/document appearance before history, dictionary and device
-  // enumeration can delay startup enough for the native safety valve to show.
+  // Establish native/document appearance and synchronous UI controls first so
+  // every tab is ready immediately while non-Home IPC fetches run in parallel.
   setTheme(currentSettings.theme || THEME_DEFAULT);
-  try {
-    await loadHistory();
-  } catch (error) {
-    console.error("Initial history load failed", error);
-    statCount.textContent = statWords.textContent = statWpm.textContent = "—";
-    transcriptionFeed.textContent = "Couldn't load your history. Reopen Onyx to try again.";
-    resolveInitialHistoryFrame();
-  }
-  await loadDictionary();
   syncLearningSettings();
-
-  // Populate mic dropdown
-  await populateMics();
 
   // Engine
   setEngine(currentSettings.engine);
-  whisperAcceleration.value = currentSettings.whisperAcceleration === "cuda" ? "cuda" : "cpu";
-  currentSettings.whisperAcceleration = whisperAcceleration.value;
-  syncCustomSelectDisplay(whisperAcceleration);
-  await refreshCudaStatus();
 
   // Only current model families are selectable. Migrate obsolete saved choices.
   // Only rescue a truly unknown/blank value so the dropdown never shows empty.
   modelSelect.value = currentSettings.whisperModel;
+  let migratedWhisperModel = false;
   if (modelSelect.selectedIndex === -1) {
     modelSelect.value = "turbo-q8";
-    // Persist via the full loaded object so we don't clobber the groq key / cloud model
-    // that haven't been written to the DOM yet at this point in loadSettings.
     currentSettings.whisperModel = modelSelect.value;
-    await invoke("save_settings", { settings: currentSettings });
+    migratedWhisperModel = true;
   }
   syncCustomSelectDisplay(modelSelect);
-  await checkModelStatus();
 
   // Groq key — mirrored into both the Engine and AI tab inputs.
   syncGroqKeyInputs(currentSettings.groqApiKey);
 
-  // Cloud model
+  // Cloud / Parakeet / Cohere models
   setCloudModel(currentSettings.cloudModel || "accurate");
   setParakeetModel(currentSettings.parakeetModel || "unified-en");
-  refreshParakeetDownloadState();
   setCohereModel(currentSettings.cohereModel || "03_2026");
-  refreshCohereDownloadState();
 
   // Recording mode
   setRecordingMode(currentSettings.recordingMode);
@@ -716,14 +691,34 @@ async function loadSettings() {
   setAiFormat(currentSettings.aiFormat || "default");
   aiCustomInstructions.value = currentSettings.aiCustomInstructions || "";
 
-  // Auto context override + app rules
+  // Auto context override
   autoContextOverride.value = currentSettings.autoContextOverride || "auto";
   syncCustomSelectDisplay(autoContextOverride);
   syncCustomSelectDisplay(appRuleCategory);
-  await loadAppRules();
-  // Discovery never delays startup reveal or dictation.
-  void refreshAiModels();
-  await refreshLocalPreparation();
+
+  // Kick off non-Home fetches in parallel so WASAPI mic enumeration, dictionary,
+  // model checks, and app rules never block the initial Home paint & window reveal.
+  if (migratedWhisperModel) void invoke("save_settings", { settings: currentSettings }).catch(() => {});
+  void Promise.allSettled([
+    loadDictionary(),
+    populateMics(),
+    checkModelStatus(),
+    refreshParakeetDownloadState(),
+    refreshCohereDownloadState(),
+    loadAppRules(),
+    refreshAiModels(),
+    refreshLocalPreparation(),
+  ]);
+
+  // Only Home's history needs to finish before revealing the window.
+  try {
+    await loadHistory();
+  } catch (error) {
+    console.error("Initial history load failed", error);
+    statCount.textContent = statWords.textContent = statWpm.textContent = "—";
+    transcriptionFeed.textContent = "Couldn't load your history. Reopen Onyx to try again.";
+    resolveInitialHistoryFrame();
+  }
 }
 
 async function populateMics() {
@@ -757,7 +752,6 @@ function setEngine(engine: string) {
   engineCohere.classList.toggle("active", e === "cohere");
   engineCloud.classList.toggle("active", e === "cloud");
   localSettings.classList.toggle("hidden", e !== "local");
-  whisperHardware.classList.toggle("hidden", e !== "local");
   parakeetSettings.classList.toggle("hidden", e !== "parakeet");
   cohereSettings.classList.toggle("hidden", e !== "cohere");
   cloudSettings.classList.toggle("hidden", e !== "cloud");
@@ -770,86 +764,6 @@ function setEngine(engine: string) {
   cohereDownloadProgress.classList.toggle("hidden", !(e === "cohere" && cohereDownloading));
   updateEngineSetupNote();
 }
-
-function showCudaStatus() {
-  const selected = whisperAcceleration.value === "cuda";
-  cudaDownload.classList.toggle("hidden", !selected || cudaInstalled);
-  cudaDownload.disabled = cudaDownloading || cudaDeleting;
-  cudaDownload.textContent = cudaDownloading ? "Downloading…" : "Download NVIDIA support";
-  cudaDelete.classList.toggle("hidden", !cudaPresent);
-  cudaDelete.disabled = cudaDownloading || cudaDeleting;
-  cudaDelete.textContent = cudaDeleting ? "Removing…" : "Delete NVIDIA support";
-  whisperAcceleration.disabled = cudaDeleting;
-  syncCustomSelectDisplay(whisperAcceleration);
-  if (!cudaDownloading && !cudaDeleting) cudaStatus.textContent = selected
-    ? cudaInstalled ? "NVIDIA support installed." : "CPU will be used until NVIDIA support is downloaded."
-    : "";
-}
-async function refreshCudaStatus() {
-  try {
-    [cudaInstalled, cudaPresent] = await Promise.all([
-      invoke<boolean>("check_cuda_runtime"), invoke<boolean>("check_cuda_runtime_present"),
-    ]);
-  } catch { cudaInstalled = false; cudaPresent = false; }
-  showCudaStatus();
-}
-whisperAcceleration.addEventListener("change", async () => {
-  currentSettings.whisperAcceleration = whisperAcceleration.value;
-  showCudaStatus();
-  await saveSettings();
-});
-cudaDownload.addEventListener("click", async () => {
-  if (cudaDownloading || cudaDeleting) return;
-  cudaDownloading = true;
-  showCudaStatus();
-  cudaStatus.textContent = "Downloading NVIDIA support…";
-  try {
-    await invoke("download_cuda_runtime");
-    cudaInstalled = true;
-    cudaPresent = true;
-    cudaDownloading = false;
-    showCudaStatus();
-  } catch (error) {
-    cudaDownloading = false;
-    showCudaStatus();
-    cudaStatus.textContent = String(error);
-  }
-});
-cudaDelete.addEventListener("click", async () => {
-  if (cudaDownloading || cudaDeleting) return;
-  cudaDeleting = true;
-  currentSettings.whisperAcceleration = "cpu";
-  closeAllCustomSelects();
-  showCudaStatus();
-  cudaStatus.textContent = "Removing NVIDIA support…";
-  try {
-    await invoke("delete_cuda_runtime");
-    currentSettings.whisperAcceleration = "cpu";
-    whisperAcceleration.value = "cpu";
-    cudaInstalled = false;
-    cudaPresent = false;
-    cudaDeleting = false;
-    showCudaStatus();
-    cudaStatus.textContent = "NVIDIA support removed. Whisper uses CPU; your models are unchanged.";
-  } catch (error) {
-    // Deletion may fail after the server is stopped. Reflect the persisted CPU
-    // choice and keep removal available for any remaining runtime files.
-    try {
-      const settings = await invoke<Settings>("get_settings");
-      currentSettings.whisperAcceleration = settings.whisperAcceleration || "cpu";
-      whisperAcceleration.value = currentSettings.whisperAcceleration;
-    } catch { /* Keep the last known choice if settings cannot be read. */ }
-    cudaDeleting = false;
-    await refreshCudaStatus();
-    cudaStatus.textContent = String(error);
-  }
-});
-listen<DownloadProgress>("cuda-download-progress", ({ payload }) => {
-  if (!cudaDownloading) return;
-  cudaStatus.textContent = payload.percent >= 95
-    ? "Checking and installing NVIDIA support…"
-    : `Downloading NVIDIA support… ${Math.floor(payload.percent)}%`;
-});
 
 function setParakeetModel(variant: string) {
   const v = ["unified-en", "v3-gguf"].includes(variant) ? variant : "unified-en";
@@ -1498,11 +1412,13 @@ async function refreshLocalModel() {
     const status = await invoke<{ runtime: boolean; model: boolean; running: boolean; label: string; sizeMb: number }>("local_llm_status", { model });
     const installed = status.runtime && status.model;
     localModelDownload.classList.toggle("hidden", installed);
-    localModelDownload.textContent = `Download (${status.sizeMb} MB)`;
+    const dlLabel = `Download (${status.sizeMb} MB)`;
+    if (localModelDownload.textContent !== dlLabel) localModelDownload.textContent = dlLabel;
     localModelDelete.classList.toggle("hidden", !status.model);
     localModelStatus.classList.remove("warn");
-    localModelStatus.textContent = !installed ? `Download once to use ${status.label} on this PC.`
+    const msg = !installed ? `Download once to use ${status.label} on this PC.`
       : status.running ? `${status.label} is ready.` : `${status.label} is installed. It starts in the background.`;
+    if (localModelStatus.textContent !== msg) localModelStatus.textContent = msg;
   } catch (error) {
     localModelStatus.textContent = String(error);
   }
@@ -1536,7 +1452,10 @@ listen<{ percent: number }>("download-progress", (event) => {
   if (localDownloading) localModelStatus.textContent = `Downloading… ${Math.floor(event.payload.percent)}%`;
 });
 window.setInterval(() => {
-  if (currentSettings?.aiProvider === "local" && pageOnScreen()) void refreshLocalModel();
+  if (currentSettings?.aiProvider === "local" && pageOnScreen()
+    && document.getElementById("section-ai")?.classList.contains("active")) {
+    void refreshLocalModel();
+  }
 }, 3000);
 // Write Mode provider: Gemini or Groq, each with its own model.
 function setWriteProvider(provider: string) {
@@ -2090,32 +2009,41 @@ listen<boolean>("write-mode-state", (event) => { writeActive = event.payload; })
 // restore to it instead of blindly resetting to "Ready" mid-recording.
 let recordingLabel = "Ready";
 let preparationPollPending = false;
+let lastLocalPreparing = true;
+let lastLocalPollAt = 0;
 async function refreshLocalPreparation() {
   if (!currentSettings || preparationPollPending || currentRecordingState !== "Ready") return;
   preparationPollPending = true;
+  lastLocalPollAt = performance.now();
   try {
     const engine = currentSettings.engine;
     const status = await invoke<{ preparing: boolean; gpuRecovery: boolean; device: { backend: string; name: string; streaming: boolean; gpu: boolean } | null }>("get_local_model_status");
     const pending = status.preparing;
+    lastLocalPreparing = pending;
     if (engine !== currentSettings.engine || currentRecordingState !== "Ready") return;
     const note = document.getElementById("engine-device-note");
     if (note) {
-      if (engine === "cloud") note.textContent = "Cloud · Groq";
+      let nextNote: string;
+      if (engine === "cloud") nextNote = "Cloud · Groq";
       else if (status.device) {
         const gpu = status.device.gpu;
         const name = status.device.name.trim().replace("GeForce ", "").replace(" Laptop GPU", "").replace(" Graphics", "");
-        note.textContent = gpu ? `GPU · ${name}${status.device.streaming ? " · Streaming" : ""}` : status.gpuRecovery ? "CPU · GPU recovery" : "CPU";
-      } else note.textContent = pending ? "Loading model · you can dictate now" : "Automatic GPU / CPU";
+        nextNote = gpu ? `GPU · ${name}${status.device.streaming ? " · Streaming" : ""}` : status.gpuRecovery ? "CPU · GPU recovery" : "CPU";
+      } else nextNote = pending ? "Loading model · you can dictate now" : "Automatic GPU / CPU";
+      if (note.textContent !== nextNote) note.textContent = nextNote;
     }
     recordingLabel = "Ready";
-    statusDot.className = "ready";
-    statusIndicator.className = "ready";
-    if (micNoticeTimer === undefined) statusText.textContent = recordingLabel;
+    if (statusDot.className !== "ready") statusDot.className = "ready";
+    if (statusIndicator.className !== "ready") statusIndicator.className = "ready";
+    if (micNoticeTimer === undefined && statusText.textContent !== recordingLabel) statusText.textContent = recordingLabel;
   } catch { /* Recording-state events remain authoritative if the bridge reloads. */ }
   finally { preparationPollPending = false; }
 }
 window.setInterval(() => {
-  if (pageOnScreen()) void refreshLocalPreparation();
+  if (!pageOnScreen()) return;
+  const onEngine = document.getElementById("section-engine")?.classList.contains("active");
+  if (!onEngine && !lastLocalPreparing && performance.now() - lastLocalPollAt < 4000) return;
+  void refreshLocalPreparation();
 }, 500);
 
 // Brief notice when the active input device changes or falls back

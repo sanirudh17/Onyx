@@ -2078,7 +2078,9 @@ fn main() {
                     let engine = state.settings.lock().unwrap().engine.clone();
                     let recorder = state.recorder.clone();
                     let _ = tokio::task::spawn_blocking(move || recorder.run_when_idle(|| {
-                        typr_lib::model_cache::reap(&engine); Ok(())
+                        typr_lib::model_cache::reap(&engine);
+                        typr_lib::local_llm::reap_idle_on_battery(typr_lib::gguf_asr::BATTERY_GPU_IDLE_TIMEOUT);
+                        Ok(())
                     })).await;
                     let server_running = typr_lib::whisper_server::is_server_running();
                     let idle = typr_lib::whisper_server::time_since_activity()

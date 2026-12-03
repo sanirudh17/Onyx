@@ -45,7 +45,7 @@ impl Artifact {
     }
 }
 
-struct CachedModel { path: PathBuf, model: Model, warmed: bool, stream_ready: bool, device_type: DeviceType, last_run: Option<std::time::Instant> }
+struct CachedModel { path: PathBuf, model: Model, warmed: bool, stream_ready: bool, device_type: DeviceType, loaded_at: std::time::Instant, last_run: Option<std::time::Instant> }
 static MODEL: Mutex<Option<CachedModel>> = Mutex::new(None);
 // One brief standby avoids a multi-GB upload when comparing two models. Never
 // retain it on integrated/low-memory GPUs; the active model keeps its idle limit.
@@ -176,7 +176,7 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
         if let Ok(mut standby) = STANDBY.lock() { *standby = None; }
     }
     println!("[Onyx] GGUF model ready: architecture={} variant={} backend={} device={}", model.arch(), model.variant(), device.kind, device.description);
-    *cache = Some(CachedModel { path: path.to_path_buf(), model: model.clone(), warmed: false, stream_ready: false, device_type: device.device_type, last_run: None });
+    *cache = Some(CachedModel { path: path.to_path_buf(), model: model.clone(), warmed: false, stream_ready: false, device_type: device.device_type, loaded_at: std::time::Instant::now(), last_run: None });
     Ok(model)
 }
 
@@ -312,7 +312,7 @@ fn preload_companion() {
     };
     let Ok(device) = model.device() else { return };
     if device.device_type != DeviceType::Gpu { return; }
-    let mut companion = CachedModel { path: path.clone(), model, warmed: false, stream_ready: false, device_type: device.device_type, last_run: None };
+    let mut companion = CachedModel { path: path.clone(), model, warmed: false, stream_ready: false, device_type: device.device_type, loaded_at: std::time::Instant::now(), last_run: None };
     if let Err(error) = warm_model(&mut companion, None) { eprintln!("[Onyx] Preloading the other local model failed: {error}"); return; }
     // Install only if it is still wanted and the user has not switched to it meanwhile.
     if COMPANION.lock().unwrap().as_deref() != Some(directory.as_path()) { return; }
@@ -402,22 +402,41 @@ pub fn reap_standby() {
     }
 }
 
-/// Keep the selected GPU model resident like Hex; repeatedly dropping its
-/// multi-GB weights made the first capture after a short pause cold again.
-/// CPU mappings still follow the low-memory idle policy. Switching engines,
-/// deleting a model or quitting always releases either kind.
+/// Idle threshold for releasing GPU weights ONLY while running on DC laptop
+/// battery (10 minutes). On AC power, GPU models remain resident indefinitely.
+pub const BATTERY_GPU_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// Keep the selected GPU model resident on AC power like Hex; repeatedly
+/// dropping its multi-GB weights made the first capture after a short pause
+/// cold again. On DC laptop battery, release after `BATTERY_GPU_IDLE_TIMEOUT`
+/// of complete inactivity so the dGPU can power-gate. CPU mappings follow the
+/// three-minute idle policy. Switching engines, deleting a model or quitting
+/// always releases either kind.
 pub fn try_release_idle() {
+    let on_battery = crate::model_cache::on_battery();
     if let Ok(mut cache) = MODEL.try_lock() {
-        if cache.as_ref().is_some_and(|m| idle_release_due(m.device_type, m.last_run.map(|t| t.elapsed()))) { *cache = None; }
+        if cache.as_ref().is_some_and(|m| {
+            let idle = m.last_run.unwrap_or(m.loaded_at).elapsed();
+            idle_release_due_for_power(m.device_type, Some(idle), on_battery)
+        }) {
+            if on_battery {
+                println!("[Onyx] On battery & idle >= {}s — releasing GGUF model so GPU can sleep", BATTERY_GPU_IDLE_TIMEOUT.as_secs());
+            }
+            *cache = None;
+        }
     }
 }
 
-fn idle_release_due(device: DeviceType, _last_run: Option<std::time::Duration>) -> bool {
-    // CPU mappings use the caller's three-minute threshold. The selected GPU
-    // model stays resident while Onyx runs (it is released when the engine
-    // changes): the first dictation after a break must not reload the weights,
-    // which made it several seconds slower than the next.
-    !matches!(device, DeviceType::Gpu | DeviceType::Igpu)
+fn idle_release_due_for_power(device: DeviceType, idle_for: Option<std::time::Duration>, on_battery: bool) -> bool {
+    if matches!(device, DeviceType::Gpu | DeviceType::Igpu) {
+        return on_battery && idle_for.is_some_and(|d| d >= BATTERY_GPU_IDLE_TIMEOUT);
+    }
+    idle_for.is_none_or(|d| d >= crate::model_cache::IDLE_TIMEOUT)
+}
+
+#[cfg(test)]
+fn idle_release_due(device: DeviceType, last_run: Option<std::time::Duration>) -> bool {
+    idle_release_due_for_power(device, last_run, false)
 }
 
 pub fn is_preparing() -> bool { PREPARING.load(std::sync::atomic::Ordering::SeqCst) != 0 || WARM_REQUESTS.lock().unwrap().running }
@@ -906,9 +925,13 @@ mod tests {
     fn idle_policy_balances_gpu_residency_and_memory() {
         use std::time::Duration;
         assert!(idle_release_due(DeviceType::Cpu, Some(Duration::from_secs(180))));
+        assert!(!idle_release_due_for_power(DeviceType::Cpu, Some(Duration::from_secs(60)), true));
         assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(1_799))));
-        assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(36_000))), "GPU weights stay resident");
+        assert!(!idle_release_due(DeviceType::Gpu, Some(Duration::from_secs(36_000))), "GPU weights stay resident on AC");
         assert!(!idle_release_due(DeviceType::Igpu, None));
+        assert!(!idle_release_due_for_power(DeviceType::Gpu, Some(Duration::from_secs(599)), true), "Battery keeps GPU warm under 10 min");
+        assert!(idle_release_due_for_power(DeviceType::Gpu, Some(Duration::from_secs(600)), true), "Battery releases GPU after 10 min idle");
+        assert!(idle_release_due_for_power(DeviceType::Igpu, Some(Duration::from_secs(600)), true));
     }
     #[test]
     fn gpu_dispatch_does_not_spawn_cpu_workers() {
