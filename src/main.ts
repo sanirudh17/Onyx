@@ -444,42 +444,67 @@ const sections = document.querySelectorAll(".content-section");
 
 navItems.forEach((item) => {
   item.addEventListener("click", () => {
-    const target = item.getAttribute("data-section");
+    const target = item.getAttribute("data-section") || "home";
     // If a hotkey capture is in progress, cancel it so the suspended global
     // shortcuts get re-armed instead of being left dead when we navigate away.
     if (primaryCapture.isCapturing()) primaryCapture.cancel();
     if (secondaryCapture.isCapturing()) secondaryCapture.cancel();
     if (writeCapture.isCapturing()) writeCapture.cancel();
+    const next = document.getElementById(`section-${target}`);
+    if (next?.classList.contains("active")) return;
     // Clear any lingering transient status so the tab reads fresh on entry
     // (the persistent instructions in #hotkey-hint always remain visible).
     primaryCapture.clearStatus();
     secondaryCapture.clearStatus();
     writeCapture.clearStatus();
     resetAiCatalogStatus();
-    showPage(target || "home");
+    showPage(target);
   });
 });
 
 const SETTINGS_PANELS = ["general", "commands", "appearance"];
+const RAPID_SWITCH_MS = 260;
+let lastPageSwitchAt = 0;
+let lastPanelSwitchAt = 0;
+let lastCompanionRequestAt = 0;
+
+document.getElementById("content")?.addEventListener("animationend", (e) => {
+  const target = e.target as HTMLElement | null;
+  if (target?.classList.contains("page-enter")) target.classList.remove("page-enter");
+});
+
 /** Show an app page (or a Settings panel by name). */
 function showPage(target: string) {
   if (SETTINGS_PANELS.includes(target)) { showPage("settings"); showSettingsPanel(target); return; }
   const next = document.getElementById(`section-${target}`);
-  if (!next) return;
+  if (!next || next.classList.contains("active")) return;
+  const now = performance.now();
+  const rapid = now - lastPageSwitchAt < RAPID_SWITCH_MS;
+  lastPageSwitchAt = now;
   navItems.forEach((n) => n.classList.toggle("active", n.getAttribute("data-section") === target));
-  sections.forEach((s) => { if (s !== next) s.classList.remove("active", "page-enter"); });
-  if (!next.classList.contains("active")) {
-    next.classList.add("active", "page-enter");
-    next.addEventListener("animationend", () => next.classList.remove("page-enter"), { once: true });
-  }
+  // Measure and move the sidebar marker before toggling page visibility so it
+  // reads the already-clean sidebar layout without forcing synchronous layout
+  // of the newly shown content section.
   moveNavMarker();
+  sections.forEach((s) => { if (s !== next) s.classList.remove("active", "page-enter"); });
+  next.classList.add("active");
+  if (!rapid) next.classList.add("page-enter");
   window.dispatchEvent(new CustomEvent("onyx:page", { detail: target }));
   if (target === "settings") syncSettingsMarker();
-  // Preload the other local engine only when a switch is likely.
-  if (target === "engine") void invoke("engine_page_opened").catch(() => {});
+  // Preload the other local engine only when a switch is likely (throttled
+  // so rapid tab clicks don't spawn redundant background preload threads).
+  if (target === "engine" && now - lastCompanionRequestAt > 5000) {
+    lastCompanionRequestAt = now;
+    void invoke("engine_page_opened").catch(() => {});
+  }
   if (target === "ai" || target === "recording") void refreshAiModels();
 }
 function showSettingsPanel(panel: string) {
+  const nextPanel = document.getElementById(`section-${panel}`);
+  if (!nextPanel || nextPanel.classList.contains("active")) return;
+  const now = performance.now();
+  const rapid = now - lastPanelSwitchAt < RAPID_SWITCH_MS;
+  lastPanelSwitchAt = now;
   document.querySelectorAll<HTMLElement>(".settings-tab").forEach((tab) => {
     const on = tab.dataset.panel === panel;
     tab.classList.toggle("active", on);
@@ -487,11 +512,12 @@ function showSettingsPanel(panel: string) {
     tab.tabIndex = on ? 0 : -1;
   });
   document.querySelectorAll<HTMLElement>(".settings-panel").forEach((p) => {
-    const on = p.id === `section-${panel}`;
-    if (on && !p.classList.contains("active")) {
-      p.classList.add("active", "page-enter");
-      p.addEventListener("animationend", () => p.classList.remove("page-enter"), { once: true });
-    } else if (!on) p.classList.remove("active", "page-enter");
+    if (p === nextPanel) {
+      p.classList.add("active");
+      if (!rapid) p.classList.add("page-enter");
+    } else {
+      p.classList.remove("active", "page-enter");
+    }
   });
   syncSettingsMarker();
 }
@@ -533,6 +559,8 @@ function applyCollapsed(collapsed: boolean) {
   collapseBtn.setAttribute("title", label);
   collapseBtn.setAttribute("aria-label", label);
   collapseBtn.setAttribute("aria-expanded", String(!collapsed));
+  moveNavMarker();
+  requestAnimationFrame(() => moveNavMarker());
 }
 
 collapseBtn.addEventListener("click", () => {
@@ -1019,7 +1047,9 @@ function resetAiCatalogStatus(): void {
   ++aiCatalogStatusEpoch;
   aiCatalogNotice = "";
   clearAiCatalogStatusTimer();
-  document.querySelectorAll<HTMLElement>(".ai-model-status").forEach(el => { el.textContent = ""; });
+  document.querySelectorAll<HTMLElement>(".ai-model-status").forEach(el => {
+    if (el.textContent) el.textContent = "";
+  });
 }
 
 function setAiCatalogStatus(message: string, epoch = aiCatalogStatusEpoch): void {
@@ -1790,7 +1820,7 @@ function createHotkeyCapture(config: HotkeyCaptureConfig) {
     config.status.textContent = msg;
   };
   const clearStatus = () => {
-    config.status.textContent = "";
+    if (config.status.textContent) config.status.textContent = "";
   };
   const renderPreview = (mods: string[], key: string | null) => {
     const parts = key ? [...mods, key] : [...mods, "…"];
@@ -3057,7 +3087,11 @@ centerButtonLabels();
 new MutationObserver(records => {
   for (const record of records) {
     if (record.target instanceof HTMLButtonElement) centerButtonLabels(record.target);
-    for (const node of record.addedNodes) if (node instanceof HTMLElement) centerButtonLabels(node);
+    for (const node of record.addedNodes) {
+      if (!(node instanceof HTMLElement)) continue;
+      if (!node.firstElementChild && !(node instanceof HTMLButtonElement)) continue;
+      centerButtonLabels(node);
+    }
   }
 }).observe(document.body, { childList: true, subtree: true });
 

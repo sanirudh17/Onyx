@@ -77,64 +77,139 @@ const el = <K extends keyof HTMLElementTagNameMap>(tag: K, className = "", text 
 
 // ── Gliding selection markers ─────────────────────────────────────────────
 
-function placeThumb(group: HTMLElement) {
-  const thumb = group.querySelector<HTMLElement>(":scope > .seg-thumb");
-  const active = group.querySelector<HTMLElement>(":scope > .toggle-btn.active");
-  if (!thumb) return;
-  if (!active || active.offsetWidth === 0) { thumb.style.opacity = "0"; return; }
-  thumb.style.opacity = "1";
-  placeHorizontally(group, thumb, active);
+interface ThumbPlan {
+  group: HTMLElement;
+  nextTop: string | null;
+  thumb: HTMLElement | null;
+  hide: boolean;
+  width: string;
+  transform: string;
 }
 
 /**
- * Move a segmented highlight under its option. Only the horizontal position
- * and width come from here; the vertical position is plain CSS (top = the
- * track's padding, height = the option's height), so the highlight and the
- * labels are laid out and pixel-snapped together. Measuring `top` and moving
- * it with a fractional transform used to land the highlight one device pixel
- * above centre at 125% scale. The x offset is rounded to whole device pixels
- * so the highlight's edges stay crisp.
+ * Batch-measure and apply pixel-snapped positions for segmented controls and
+ * their active highlight thumbs. Reading all geometry before writing any style
+ * eliminates layout thrashing when multiple controls become visible on a tab
+ * switch.
  */
-function placeHorizontally(group: HTMLElement, marker: HTMLElement, active: HTMLElement) {
+function snapGroups(groups: Iterable<HTMLElement>, snapTop: boolean) {
   const dpr = window.devicePixelRatio || 1;
   const snap = (v: number) => Math.round(v * dpr) / dpr;
-  const border = parseFloat(getComputedStyle(group).borderLeftWidth) || 0;
-  const g = group.getBoundingClientRect(), r = active.getBoundingClientRect();
-  marker.style.width = `${snap(r.width)}px`;
-  marker.style.height = "";
-  marker.style.transform = `translateX(${snap(r.left - g.left - border)}px)`;
+  const plans: ThumbPlan[] = [];
+
+  // Pass 1: Read all layout geometry while the tree is clean (zero writes).
+  for (const group of groups) {
+    if (!group.offsetParent) continue;
+    const gRect = group.getBoundingClientRect();
+    let nextTop: string | null = null;
+    if (snapTop) {
+      const curTop = parseFloat(group.style.top) || 0;
+      const naturalTop = (gRect.top - curTop) * dpr;
+      const frac = naturalTop - Math.round(naturalTop);
+      nextTop = Math.abs(frac) > 0.01 ? `${-frac / dpr}px` : "";
+    }
+    const thumb = group.querySelector<HTMLElement>(":scope > .seg-thumb, :scope > .settings-tab-marker");
+    if (!thumb) {
+      if (snapTop) plans.push({ group, nextTop, thumb: null, hide: false, width: "", transform: "" });
+      continue;
+    }
+    const active = group.querySelector<HTMLElement>(":scope > .toggle-btn.active, :scope > .settings-tab.active");
+    if (!active) {
+      plans.push({ group, nextTop, thumb, hide: true, width: "", transform: "" });
+      continue;
+    }
+    const r = active.getBoundingClientRect();
+    if (r.width === 0) {
+      plans.push({ group, nextTop, thumb, hide: true, width: "", transform: "" });
+      continue;
+    }
+    const border = parseFloat(getComputedStyle(group).borderLeftWidth) || 0;
+    plans.push({
+      group,
+      nextTop,
+      thumb,
+      hide: false,
+      width: `${snap(r.width)}px`,
+      transform: `translateX(${snap(r.left - gRect.left - border)}px)`,
+    });
+  }
+
+  // Pass 2: Apply only changed styles (zero reads).
+  const releaseMotion: HTMLElement[] = [];
+  for (const p of plans) {
+    if (p.nextTop !== null) {
+      if (p.group.style.translate) p.group.style.translate = "";
+      if (p.group.style.top !== p.nextTop) p.group.style.top = p.nextTop;
+    }
+    if (!p.thumb) continue;
+    if (p.hide) {
+      if (p.thumb.style.opacity !== "0") p.thumb.style.opacity = "0";
+      continue;
+    }
+    if (p.thumb.style.opacity !== "1") p.thumb.style.opacity = "1";
+    if (p.thumb.style.width !== p.width) p.thumb.style.width = p.width;
+    if (p.thumb.style.height) p.thumb.style.height = "";
+    if (p.thumb.style.transform !== p.transform) p.thumb.style.transform = p.transform;
+    if (p.group.classList.contains("no-motion")) releaseMotion.push(p.group);
+  }
+  if (releaseMotion.length) {
+    requestAnimationFrame(() => releaseMotion.forEach((g) => g.classList.remove("no-motion")));
+  }
+}
+
+function placeThumb(group: HTMLElement) {
+  snapGroups([group], false);
 }
 
 function initSegmented() {
-  const resize = new ResizeObserver((entries) => entries.forEach((e) => placeThumb(e.target as HTMLElement)));
-  document.querySelectorAll<HTMLElement>(".toggle-group").forEach((group) => {
+  const resize = new ResizeObserver((entries) => {
+    const visible: HTMLElement[] = [];
+    for (const e of entries) {
+      if (e.contentRect.width > 0) visible.push(e.target as HTMLElement);
+    }
+    if (visible.length) snapGroups(visible, false);
+  });
+  const groups = document.querySelectorAll<HTMLElement>(".toggle-group");
+  const added: HTMLElement[] = [];
+  groups.forEach((group) => {
     if (group.querySelector(":scope > .seg-thumb")) return;
     const thumb = el("span", "seg-thumb");
     thumb.setAttribute("aria-hidden", "true");
     group.prepend(thumb);
     group.classList.add("has-thumb", "no-motion");
-    placeThumb(group);
-    requestAnimationFrame(() => group.classList.remove("no-motion"));
-    new MutationObserver(() => placeThumb(group)).observe(group, { subtree: true, attributes: true, attributeFilter: ["class"] });
+    added.push(group);
+    new MutationObserver(() => {
+      if (group.offsetParent) placeThumb(group);
+    }).observe(group, { subtree: true, attributes: true, attributeFilter: ["class"] });
     resize.observe(group);
   });
+  const settingsBar = document.querySelector<HTMLElement>(".settings-tabs");
+  if (settingsBar) settingsBar.classList.add("no-motion");
+  if (added.length) snapGroups(added, false);
 }
 
 export function moveNavMarker() {
   const nav = document.getElementById("sidebar-nav");
   const marker = nav?.querySelector<HTMLElement>(".nav-marker");
   const active = nav?.querySelector<HTMLElement>(".nav-item.active");
-  if (!marker || !active) return;
-  marker.style.transform = `translateY(${active.offsetTop}px)`;
-  marker.style.height = `${active.offsetHeight}px`;
+  if (!nav || !marker || !active) return;
+  const nr = nav.getBoundingClientRect();
+  const ar = active.getBoundingClientRect();
+  if (ar.height === 0) return;
+  const dpr = window.devicePixelRatio || 1;
+  const snap = (v: number) => Math.round(v * dpr) / dpr;
+  const top = snap(ar.top) - snap(nr.top);
+  const height = snap(ar.bottom) - snap(ar.top);
+  const nextTransform = `translateY(${top}px)`;
+  const nextHeight = `${height}px`;
+  if (marker.style.transform !== nextTransform) marker.style.transform = nextTransform;
+  if (marker.style.height !== nextHeight) marker.style.height = nextHeight;
 }
 
 export function syncSettingsMarker() {
   const bar = document.querySelector<HTMLElement>(".settings-tabs");
-  const marker = bar?.querySelector<HTMLElement>(".settings-tab-marker");
-  const active = bar?.querySelector<HTMLElement>(".settings-tab.active");
-  if (!marker || !active || active.offsetWidth === 0) return;
-  placeHorizontally(bar!, marker, active);
+  if (!bar || !bar.offsetParent) return;
+  snapGroups([bar], false);
 }
 
 // ── Recordings ────────────────────────────────────────────────────────────
@@ -379,19 +454,22 @@ interface SettingsView {
   aiProvider: string; geminiModel: string; aiModel: string; localModel: string; recordingMode: string;
 }
 async function renderSetup() {
+  const caps = document.getElementById("home-hotkey");
+  const modeNode = document.getElementById("home-mode");
+  const engineNode = document.getElementById("home-engine");
+  const cleanupNode = document.getElementById("home-cleanup");
+  if (!caps && !modeNode && !engineNode && !cleanupNode) return;
   let s: SettingsView;
   try { s = await invoke<SettingsView>("get_settings"); } catch { return; }
-  const caps = document.getElementById("home-hotkey");
   if (caps) renderKeycaps(caps, s.hotkey || "CmdOrCtrl+Shift+Space");
   const engine = s.engine === "parakeet" ? `Parakeet ${s.parakeetModel === "v3-gguf" ? "TDT v3" : "Unified English"}`
     : s.engine === "cohere" ? "Cohere Transcribe" : s.engine === "cloud" ? "Groq cloud" : "Whisper";
   const cleanup = !s.aiEnabled ? "Standard cleanup" : s.aiProvider === "local" ? "On-device AI cleanup"
     : s.aiProvider === "gemini" ? "Gemini cleanup" : "Groq cleanup";
   const mode = SHORTCUT_MODES.find((m) => m.id === s.recordingMode) || SHORTCUT_MODES[2];
-  const set = (id: string, value: string) => { const node = document.getElementById(id); if (node) node.textContent = value; };
-  set("home-mode", mode.hint);
-  set("home-engine", engine);
-  set("home-cleanup", cleanup);
+  if (modeNode) modeNode.textContent = mode.hint;
+  if (engineNode) engineNode.textContent = engine;
+  if (cleanupNode) cleanupNode.textContent = cleanup;
 }
 
 // ── History detail ────────────────────────────────────────────────────────
@@ -592,7 +670,20 @@ function renderInsights(items: Item[]) {
 }
 
 let lastInsightItems: Item[] = [];
-let insightWidth = 0;
+let insightsRenderedItems: Item[] | null = null;
+let insightsRenderedDay = "";
+let lastSnappedDpr = 0;
+
+function syncInsightsIfVisible() {
+  const section = document.getElementById("section-insights");
+  if (!section?.classList.contains("active")) return;
+  const today = dayKey(new Date());
+  if (insightsRenderedItems === lastInsightItems && insightsRenderedDay === today) return;
+  renderInsights(lastInsightItems);
+  renderIcons(document.getElementById("insights-root") || undefined);
+  insightsRenderedItems = lastInsightItems;
+  insightsRenderedDay = today;
+}
 
 // ── Startup ───────────────────────────────────────────────────────────────
 
@@ -607,28 +698,22 @@ let insightWidth = 0;
  */
 function snapSegmented() {
   const dpr = window.devicePixelRatio || 1;
-  const root = document.documentElement.style;
-  const height = Math.round((26 * dpr) / 2) * 2 / dpr;
-  root.setProperty("--seg-h", `${height}px`);
-  root.setProperty("--seg-pad", `${Math.round(3 * dpr) / dpr}px`);
-  root.setProperty("--seg-nudge", `${SEG_NUDGE_DEVICE_PX / dpr}px`);
-  root.setProperty("--seg-tab-nudge", `${2 / dpr}px`);
-  // Start every control on a whole device pixel, so its label's baseline
-  // rounds the same way everywhere. A relative `top` (layout, snapped with
-  // the box and its text) is used, never a `translate`: a sub-pixel
-  // transform is applied after snapping and smeared the border across two
-  // pixel rows while the highlight and labels landed elsewhere.
-  const groups = document.querySelectorAll<HTMLElement>(".toggle-group, .settings-tabs");
-  groups.forEach((g) => { g.style.translate = ""; g.style.top = ""; });
-  groups.forEach((g) => {
-    if (g.offsetParent) {
-      const top = g.getBoundingClientRect().top * dpr;
-      const frac = top - Math.round(top);
-      if (Math.abs(frac) > 0.01) g.style.top = `${-frac / dpr}px`;
-    }
-    placeThumb(g);
-  });
-  syncSettingsMarker();
+  if (dpr !== lastSnappedDpr) {
+    lastSnappedDpr = dpr;
+    const root = document.documentElement.style;
+    const height = Math.round((26 * dpr) / 2) * 2 / dpr;
+    root.setProperty("--seg-h", `${height}px`);
+    root.setProperty("--seg-pad", `${Math.round(3 * dpr) / dpr}px`);
+    root.setProperty("--seg-nudge", `${SEG_NUDGE_DEVICE_PX / dpr}px`);
+    root.setProperty("--seg-tab-nudge", `${2 / dpr}px`);
+  }
+  // Only measure and snap controls inside the active page, and batch all
+  // reads before writes via snapGroups so tab switches never thrash layout.
+  const activeSection = document.querySelector<HTMLElement>("#content > .content-section.active");
+  if (!activeSection) return;
+  const groups = activeSection.querySelectorAll<HTMLElement>(".toggle-group, .settings-tabs");
+  if (!groups.length) return;
+  snapGroups(groups, true);
 }
 /** Label shift inside a snapped segment, in device pixels (measured). */
 // With every control starting on a whole device pixel (see snapSegmented),
@@ -645,25 +730,35 @@ function init() {
     button.addEventListener("click", () => window.dispatchEvent(new CustomEvent("onyx:show-page", { detail: button.dataset.goto }))));
   requestAnimationFrame(() => { moveNavMarker(); syncSettingsMarker(); document.documentElement.classList.add("markers-ready"); });
   new ResizeObserver(() => { moveNavMarker(); syncSettingsMarker(); }).observe(document.body);
-  // Re-snap after layout changes: page or tab switches, resizes, scale changes, scroll ends.
-  const resnap = () => requestAnimationFrame(snapSegmented);
-  resnap();
-  window.addEventListener("resize", resnap);
-  window.addEventListener("onyx:page", resnap);
-  // Pages rearrange after they appear (settings load, rows show or hide,
-  // model lists fill in), moving the controls below to fractional positions
-  // after the page-switch snap; that left AI and Recording labels a pixel off.
-  // Re-snap whenever any settings block changes size.
+  const sidebarNav = document.getElementById("sidebar-nav");
+  if (sidebarNav) new ResizeObserver(() => moveNavMarker()).observe(sidebarNav);
+  const sidebarEl = document.getElementById("sidebar");
+  sidebarEl?.addEventListener("transitionend", () => moveNavMarker());
+  // Re-snap after layout changes, coalesced to at most one rAF pass per frame.
   let resnapQueued = false;
   const queueResnap = () => {
     if (resnapQueued) return;
     resnapQueued = true;
     requestAnimationFrame(() => { resnapQueued = false; snapSegmented(); });
   };
-  const blocks = new ResizeObserver(queueResnap);
-  document.querySelectorAll<HTMLElement>(".content-section, .settings-group, .settings-list, .setting-row, .section-header")
-    .forEach((block) => blocks.observe(block));
-  document.addEventListener("click", (e) => { if ((e.target as Element)?.closest?.(".settings-tab, .toggle-btn")) resnap(); });
+  queueResnap();
+  window.addEventListener("resize", queueResnap);
+  window.addEventListener("onyx:page", queueResnap);
+  // Pages rearrange after they appear (settings load, rows show or hide,
+  // model lists fill in), moving the controls below to fractional positions
+  // after the page-switch snap; that left AI and Recording labels a pixel off.
+  // Only observe blocks inside sections that actually contain segmented controls.
+  const blocks = new ResizeObserver(() => {
+    const activeSection = document.querySelector<HTMLElement>("#content > .content-section.active");
+    if (activeSection?.querySelector(".toggle-group, .settings-tabs")) queueResnap();
+  });
+  document.querySelectorAll<HTMLElement>(".content-section").forEach((section) => {
+    if (!section.querySelector(".toggle-group, .settings-tabs")) return;
+    blocks.observe(section);
+    section.querySelectorAll<HTMLElement>(".settings-group, .settings-list, .setting-row, .section-header")
+      .forEach((block) => blocks.observe(block));
+  });
+  document.addEventListener("click", (e) => { if ((e.target as Element)?.closest?.(".settings-tab, .toggle-btn")) queueResnap(); });
   // Scrollbars: shown while an area scrolls, faded 1.5 s after it stops. Only
   // a class on the scroller itself changes (styled through its own
   // ::-webkit-scrollbar pseudo-elements, which nothing inherits), at the
@@ -671,7 +766,7 @@ function init() {
   let scrollEnd = 0;
   const hideTimers = new WeakMap<Element, number>();
   document.addEventListener("scroll", (e) => {
-    clearTimeout(scrollEnd); scrollEnd = window.setTimeout(resnap, 120);
+    clearTimeout(scrollEnd); scrollEnd = window.setTimeout(queueResnap, 120);
     const el = e.target instanceof Element ? e.target : document.documentElement;
     if (!el.classList.contains("sb-on")) el.classList.add("sb-on");
     clearTimeout(hideTimers.get(el));
@@ -681,22 +776,16 @@ function init() {
     const page = (e as CustomEvent<string>).detail;
     if (page === "home") void renderSetup();
     // "Today", the streak and the 30-day window depend on the date, not
-    // only on history changes: redraw on open so a window left running past
-    // midnight never shows yesterday's numbers.
-    if (page === "insights") { renderInsights(lastInsightItems); renderIcons(document.getElementById("insights-root") || undefined); }
+    // only on history changes: redraw on open only when history or the date changed.
+    if (page === "insights") syncInsightsIfVisible();
   });
   window.addEventListener("onyx:history", (e) => {
     const items = ((e as CustomEvent<{ items: Item[] }>).detail?.items) || [];
     renderHome(items);
+    renderIcons(document.getElementById("section-home") || undefined);
     lastInsightItems = items;
-    renderInsights(items);
-    renderIcons();
+    syncInsightsIfVisible();
   });
-  const insights = document.getElementById("insights-root");
-  if (insights) new ResizeObserver(() => {
-    const w = Math.round(insights.clientWidth / 40);
-    if (w && w !== insightWidth && lastInsightItems.length) { insightWidth = w; renderInsights(lastInsightItems); renderIcons(insights); }
-  }).observe(insights);
   window.addEventListener("onyx:history-select", (e) => renderDetail((e as CustomEvent<Item | null>).detail));
 }
 

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::image::Image;
 use tauri::{Listener, Manager, State, WebviewUrl, WebviewWindowBuilder};
@@ -363,21 +363,241 @@ fn resync_visibility(w: &tauri::WebviewWindow) {
     }
 }
 
-/// Match Glint's immediate show/unminimize/focus flow, retaining Onyx centering.
-fn reveal_main_window(app: &tauri::AppHandle) {
+static REVEAL_GENERATION: AtomicU64 = AtomicU64::new(0);
+#[cfg(windows)]
+static WINDOW_CLOAKED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+fn set_window_cloaked(hwnd: *mut std::ffi::c_void, cloaked: bool) {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmSetWindowAttribute(
+            hwnd: *mut std::ffi::c_void,
+            dwAttribute: u32,
+            pvAttribute: *const std::ffi::c_void,
+            cbAttribute: u32,
+        ) -> i32;
+    }
+    const DWMWA_CLOAK: u32 = 13;
+    let on: i32 = cloaked as i32;
+    WINDOW_CLOAKED.store(cloaked, Ordering::SeqCst);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            &on as *const i32 as *const std::ffi::c_void,
+            std::mem::size_of::<i32>() as u32,
+        );
+    }
+}
+
+/// Center the window synchronously on its current monitor's work area without
+/// tao's `SWP_ASYNCWINDOWPOS`, `InvalidateRgn`, or hidden-window `SW_RESTORE -> SW_HIDE`.
+#[cfg(windows)]
+fn center_window_sync(hwnd: *mut std::ffi::c_void) {
+    use windows::Win32::Foundation::{HWND, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+    unsafe {
+        let hwnd = HWND(hwnd);
+        let mut win_rect = RECT::default();
+        if GetWindowRect(hwnd, &mut win_rect).is_err() {
+            return;
+        }
+        let win_w = win_rect.right - win_rect.left;
+        let win_h = win_rect.bottom - win_rect.top;
+        if win_w <= 0 || win_h <= 0 {
+            return;
+        }
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let area = info.rcWork;
+        let x = area.left + ((area.right - area.left - win_w) / 2).max(0);
+        let y = area.top + ((area.bottom - area.top - win_h) / 2).max(0);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(windows)]
+fn dwm_flush() {
+    #[link(name = "dwmapi")]
+    extern "system" {
+        fn DwmFlush() -> i32;
+    }
+    unsafe {
+        let _ = DwmFlush();
+    }
+}
+
+/// Raise and activate the main window cleanly on Windows without injecting
+/// synthetic Alt keystrokes (tao's `force_window_active` fallback).
+#[cfg(windows)]
+fn bring_window_to_front(hwnd: *mut std::ffi::c_void) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        SetWindowPos, HWND_NOTOPMOST, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW,
+    };
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_TOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            HWND_NOTOPMOST,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
+        let _ = BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) != 0 {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        if !fg.is_null() && fg != hwnd {
+            let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+            let cur_tid = GetCurrentThreadId();
+            if fg_tid != 0 && fg_tid != cur_tid {
+                let attached = AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+                if attached {
+                    let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                }
+            }
+        }
+    }
+}
+
+/// Re-assert foreground once after a brief beat on tray clicks in case Windows 11's
+/// dismissing tray overflow flyout restores the previously active window over Onyx.
+#[cfg(windows)]
+fn schedule_tray_foreground_guard(app: &tauri::AppHandle, gen: u64) {
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        let h = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                GetForegroundWindow, IsIconic, IsWindowVisible,
+            };
+            if REVEAL_GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(win) = h.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    let hwnd = hwnd.0 as *mut std::ffi::c_void;
+                    let visible = unsafe { IsWindowVisible(hwnd) } != 0;
+                    let iconic = unsafe { IsIconic(hwnd) } != 0;
+                    let fg = unsafe { GetForegroundWindow() };
+                    if visible && !iconic && fg != hwnd {
+                        bring_window_to_front(hwnd);
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// Reveal the main window centered and focused without flashing white or
+/// losing foreground to Windows 11's dismissing system-tray overflow popup.
+fn reveal_main_window_inner(app: &tauri::AppHandle, from_tray: bool) {
+    let gen = REVEAL_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(windows)]
     if let Some(window) = app.get_webview_window("main") {
-        resync_visibility(&window);
-        configure_main_transitions(&window);
-        let _ = window.center();
-        let _ = window.show();
-        let _ = window.unminimize();
-        let _ = window.set_focus();
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindowVisible, IsZoomed};
+        if let Ok(raw_hwnd) = window.hwnd() {
+            let hwnd = raw_hwnd.0 as *mut std::ffi::c_void;
+            let was_visible = unsafe { IsWindowVisible(hwnd) } != 0;
+            let was_minimized = unsafe { IsIconic(hwnd) } != 0;
+            let was_maximized = unsafe { IsZoomed(hwnd) } != 0;
+            let was_cloaked = WINDOW_CLOAKED.load(Ordering::SeqCst);
+            let needs_reveal = !was_visible || was_minimized || was_cloaked;
+
+            if needs_reveal {
+                // Cloak in DWM across show/restore/center + 2 vsync flushes (~16-33ms)
+                // so WebView2 + System Acrylic compose before a pixel hits the screen,
+                // then uncloak and focus immediately while Windows' tray foreground
+                // activation grant is still live.
+                set_window_cloaked(hwnd, true);
+                configure_main_transitions(&window);
+                if was_minimized {
+                    let _ = window.unminimize();
+                }
+                if !was_visible {
+                    let _ = window.show();
+                } else {
+                    resync_visibility(&window);
+                }
+                if was_maximized {
+                    let _ = window.unmaximize();
+                }
+                center_window_sync(hwnd);
+                dwm_flush();
+                dwm_flush();
+                set_window_cloaked(hwnd, false);
+                bring_window_to_front(hwnd);
+            } else {
+                resync_visibility(&window);
+                bring_window_to_front(hwnd);
+            }
+            if from_tray {
+                schedule_tray_foreground_guard(app, gen);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (gen, from_tray);
+        if let Some(window) = app.get_webview_window("main") {
+            resync_visibility(&window);
+            configure_main_transitions(&window);
+            let _ = window.show();
+            let _ = window.unminimize();
+            let _ = window.center();
+            let _ = window.set_focus();
+        }
     }
     // WebView2 is not told about native show/hide (and occluded-window
     // backgrounding is disabled), so the page hears it from here: its polls
     // run only while the window is really on screen.
     use tauri::Emitter;
     let _ = app.emit("main-window-visible", true);
+}
+
+fn reveal_main_window(app: &tauri::AppHandle) {
+    reveal_main_window_inner(app, false);
+}
+
+fn reveal_main_window_from_tray(app: &tauri::AppHandle) {
+    reveal_main_window_inner(app, true);
 }
 #[tauri::command]
 fn get_overlay_snapshot() -> serde_json::Value { typr_lib::overlay::snapshot() }
@@ -442,7 +662,7 @@ fn prevent_white_erase(window: &tauri::WebviewWindow) {
                 && unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsIconic(hwnd) } == 0;
             return unsafe { DefSubclassProc(hwnd, message, if keep_appearance { 1 } else { wparam }, lparam) };
         } // WM_NCACTIVATE
-        if message == 0x0005 { HIDDEN_OR_MINIMIZED.store(wparam == 2, Ordering::Relaxed); } // WM_SIZE
+        if message == 0x0005 { HIDDEN_OR_MINIMIZED.store(wparam == 1, Ordering::Relaxed); } // WM_SIZE (SIZE_MINIMIZED = 1)
         if message == 0x0018 { HIDDEN_OR_MINIMIZED.store(wparam == 0, Ordering::Relaxed); } // WM_SHOWWINDOW
         if message == 0x0013 || (message == 0x0018 && wparam != 0) {
             // WM_QUERYOPEN / WM_SHOWWINDOW: reopening a minimized or hidden
@@ -1388,11 +1608,16 @@ async fn handle_close_requested(app: &tauri::AppHandle) {
     );
     if background {
         // Hide to tray, keep running so the hotkey still works.
+        REVEAL_GENERATION.fetch_add(1, Ordering::SeqCst);
         if let Some(w) = app.get_webview_window("main") {
             // Re-sync tao's cached VISIBLE flag first — otherwise hide() silently no-ops
             // on a stale flag and the window never closes (bug #12).
             resync_visibility(&w);
             let _ = w.hide();
+            #[cfg(windows)]
+            if let Ok(hwnd) = w.hwnd() {
+                set_window_cloaked(hwnd.0 as _, false);
+            }
             use tauri::Emitter;
             let _ = app.emit("main-window-visible", false);
         }
@@ -1725,7 +1950,7 @@ fn main() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        reveal_main_window(app);
+                        reveal_main_window_from_tray(app);
                     }
                     "quit" => {
                         println!("[Onyx] Quit from tray, exiting app");
@@ -1748,7 +1973,7 @@ fn main() {
                     } = event
                     {
                         let app = tray.app_handle();
-                        reveal_main_window(app);
+                        reveal_main_window_from_tray(app);
                     }
                 })
                 .build(app)?;

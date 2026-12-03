@@ -84,7 +84,7 @@ kbd, .history-row-time, .recent-time, .wave-time, .activity-meta, .feed-day-meta
 /* While pressed the thumb gives a little, like a physical switch. */
 .toggle-group:active .seg-thumb, .settings-tabs:active .settings-tab-marker { scale: 0.97 0.92; }
 .settings-tab-marker { top: 0; }
-.toggle-group.no-motion .seg-thumb { transition: none; }
+.toggle-group.no-motion .seg-thumb, .settings-tabs.no-motion .settings-tab-marker { transition: none; }
 .toggle-btn, .settings-tab {
   position: relative; z-index: 1; height: 28px; min-height: 0 !important; padding: 0 16px !important;
   border: none; border-radius: 6px; background: transparent !important; box-shadow: none !important;
@@ -105,7 +105,7 @@ kbd, .history-row-time, .recent-time, .wave-time, .activity-meta, .feed-day-meta
 .nav-marker {
   position: absolute; left: 8px; right: 8px; top: 0; height: 32px; border-radius: var(--radius);
   background: var(--wash); box-shadow: inset 0 0 0 1px var(--hairline);
-  opacity: 0; pointer-events: none; transition: transform var(--m-slide) var(--ease-out), height var(--m-slide) var(--ease-out), opacity 120ms ease;
+  opacity: 0; pointer-events: none; transition: transform 160ms var(--ease-out), opacity 120ms ease;
 }
 .markers-ready .nav-marker { opacity: 1; }
 .nav-item { z-index: 1; border-radius: var(--radius); }
@@ -125,8 +125,8 @@ kbd, .history-row-time, .recent-time, .wave-time, .activity-meta, .feed-day-meta
 .section-header-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
 .subsection-title { font-size: 12.5px; font-weight: 600; color: var(--text); margin: 0; }
 .empty-note { color: var(--text-tertiary); font-size: 12.5px; padding: 16px; margin: 0; }
-.page-enter { animation: page-in 180ms var(--ease-out); }
-@keyframes page-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.page-enter { animation: page-in 110ms var(--ease-out); }
+@keyframes page-in { from { opacity: 0.45; } to { opacity: 1; } }
 .settings-note { border-left: none; padding-left: 0; margin: 0 0 8px; max-width: 72ch; line-height: 1.55; }
 .settings-note + .settings-note { margin-top: 2px; }
 
@@ -404,10 +404,105 @@ input[type="range"]:disabled { opacity: 0.4; cursor: default; }
 .sidebar-header { padding: 24px 14px 14px; gap: 12px; margin-bottom: 8px; }
 .app-icon { width: 26px; height: 26px; }
 .app-name { font-size: 14.5px; }
-#sidebar-nav { padding: 4px 10px; gap: 3px; }
-.nav-item, #collapse-btn { padding: 7px 10px 7px 12px; font-size: 12.5px; gap: 10px; }
-.nav-item .nav-icon, .nav-item .nav-icon svg, #collapse-btn .nav-icon svg { width: 15px; height: 15px; }
+#sidebar-nav { padding: 4px 10px; gap: 4px; }
+.nav-item, #collapse-btn {
+  height: 32px;
+  padding: 0 10px 0 12px;
+  font-size: 12.5px;
+  gap: 10px;
+  transition: background-color var(--transition), color var(--transition);
+}
+.nav-item .nav-icon, .nav-item .nav-icon svg, #collapse-btn .nav-icon, #collapse-btn .nav-icon svg { width: 15px; height: 15px; }
+#collapse-btn .nav-icon { display: inline-flex; align-items: center; justify-content: center; }
 .nav-divider { margin: 8px 10px; }
+
+/* Collapsed sidebar: every element sits on the rail's exact horizontal midpoint,
+   and nav items / active highlight / status circle use 32px boxes (40px at 125%,
+   48px at 150%, 64px at 200%) on a 4px gap grid so 16px icons and the 8px status
+   dot center on exact integer device pixels on all four sides at every scale. */
+#sidebar.collapsed .sidebar-header {
+  padding: 24px 0 12px;
+  align-items: center;
+}
+#sidebar.collapsed .app-identity {
+  justify-content: center;
+  gap: 0;
+  position: relative;
+}
+#sidebar.collapsed .app-icon {
+  width: 24px;
+  height: 24px;
+}
+#sidebar.collapsed .app-name,
+#sidebar.collapsed .nav-label,
+#sidebar.collapsed #status-text {
+  position: absolute;
+  width: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+#sidebar.collapsed #status-indicator {
+  position: relative;
+  width: 32px;
+  min-width: 32px;
+  max-width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  margin-left: auto;
+  margin-right: auto;
+}
+#sidebar.collapsed #status-dot {
+  width: 8px;
+  height: 8px;
+}
+#sidebar.collapsed #sidebar-nav {
+  padding: 4px 0;
+  align-items: center;
+}
+#sidebar.collapsed .nav-item {
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  display: grid;
+  place-items: center;
+}
+#sidebar.collapsed .nav-item .nav-icon,
+#sidebar.collapsed .nav-item .nav-icon svg,
+#sidebar.collapsed #collapse-btn .nav-icon,
+#sidebar.collapsed #collapse-btn .nav-icon svg {
+  width: 16px;
+  height: 16px;
+}
+#sidebar.collapsed .nav-marker {
+  left: 0;
+  right: 0;
+  width: 32px;
+  height: 32px;
+  margin-inline: auto;
+}
+#sidebar.collapsed .nav-divider {
+  width: 28px;
+  margin: 8px auto;
+}
+#sidebar.collapsed .sidebar-footer {
+  padding: 12px 0 0;
+  display: flex;
+  justify-content: center;
+}
+#sidebar.collapsed #collapse-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  gap: 0;
+  display: grid;
+  place-items: center;
+}
 
 .content-section { padding: 30px var(--gutter) 36px; }
 .section-title { font-size: 16px; letter-spacing: -0.012em; }
