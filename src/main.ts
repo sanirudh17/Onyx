@@ -797,7 +797,7 @@ const COHERE_VARIANTS = ["2.0", "2.0-nano"];
 const COHERE_SIZES: Record<string, string> = { "2.0": "about 2.35 GB", "2.0-nano": "about 528 MB" };
 
 function normalizeCohereVariant(variant: string | undefined): string {
-  // Cohere Transcribe 03-2026 (and any unknown value) migrates to 2.0, as on the backend.
+  // The removed Cohere 1 value ("03_2026") and anything unknown map to 2.0, as on the backend.
   return COHERE_VARIANTS.includes(variant || "") ? (variant as string) : "2.0";
 }
 
@@ -819,12 +819,6 @@ async function refreshCohereDownloadState() {
   } catch {
     cohereDownloadBtn.textContent = "Download";
     cohereDeleteBtn.classList.add("hidden");
-  }
-  try {
-    const legacy = await invoke<boolean>("check_cohere_legacy_present");
-    document.getElementById("cohere-legacy-note")!.classList.toggle("hidden", !legacy);
-  } catch {
-    document.getElementById("cohere-legacy-note")!.classList.add("hidden");
   }
   updateEngineSetupNote();
 }
@@ -1357,21 +1351,6 @@ cohereDeleteBtn.addEventListener("click", async () => {
   } finally {
     cohereDeleteBtn.disabled = false;
     cohereDeleteBtn.textContent = originalLabel;
-    await refreshCohereDownloadState();
-  }
-});
-
-// The retired Cohere Transcribe 03-2026 weights are never deleted silently.
-document.getElementById("cohere-legacy-delete-btn")!.addEventListener("click", async (event) => {
-  const button = event.currentTarget as HTMLButtonElement;
-  button.disabled = true;
-  try {
-    await invoke("delete_cohere_model", { variant: "03_2026" });
-    showToast("Old Cohere model removed from disk");
-  } catch (e) {
-    showToast(String(e));
-  } finally {
-    button.disabled = false;
     await refreshCohereDownloadState();
   }
 });

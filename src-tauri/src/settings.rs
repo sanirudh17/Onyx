@@ -330,7 +330,7 @@ impl Settings {
             "v3" | "v3-gguf" => "v3-gguf",
             _ => "unified-en",
         }.into();
-        // Cohere Transcribe 03-2026 is replaced by Cohere Transcribe 2.
+        // Cohere 1 (03-2026) was removed: a saved selection becomes Cohere 2.0.
         self.cohere_model = crate::transcribe_cohere::normalize_variant(&self.cohere_model).into();
         // Whisper runs through the GGUF backend now; old whisper.cpp ids map across.
         self.whisper_model = crate::whisper_gguf::normalize(&self.whisper_model).into();

@@ -14,7 +14,7 @@ old model files are not automatically deleted; their app selections and download
 | Whisper Large v3 Turbo | Full precision Turbo conversion | 1,624,555,275 |
 | Whisper Large v3 Q5 | Large v3 family, higher resource use | 1,081,140,203 |
 
-Unified English uses native GPU streaming when available. TDT v3 and Cohere Transcribe 2 are offline models (transcribe.cpp lists streaming as unsupported for `cohere_v2`); Onyx decodes their completed speech chunks while the user is still talking, so only the final chunk remains at release. Cohere Transcribe 03-2026 is retired: its selection migrates to 2.0, and its 2.4 GB weights are removed only from Settings. CPU speed and accuracy depend on the
+Unified English uses native GPU streaming when available. TDT v3 and Cohere Transcribe 2 are offline models (transcribe.cpp lists streaming as unsupported for `cohere_v2`); Onyx decodes their completed speech chunks while the user is still talking, so only the final chunk remains at release. Cohere Transcribe 1 (03-2026) has been removed; a saved selection of it migrates to 2.0. CPU speed and accuracy depend on the
 machine, microphone, language and recording. Newer architecture or conversion
 does not guarantee every word will be more accurate.
 

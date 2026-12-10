@@ -1400,11 +1400,6 @@ fn check_cohere_downloaded(state: State<AppState>, variant: String) -> bool {
     typr_lib::transcribe_cohere::model_files_present_for(&dir, &variant)
 }
 
-/// Whether the retired Cohere Transcribe 03-2026 weights (2.4 GB) are still on disk.
-#[tauri::command]
-fn check_cohere_legacy_present(state: State<AppState>) -> bool {
-    state.app_dir.join(typr_lib::transcribe_cohere::legacy_dir_name()).exists()
-}
 
 #[tauri::command]
 async fn download_cohere_model(
@@ -1452,11 +1447,9 @@ async fn delete_parakeet_model(
 async fn delete_cohere_model(
     state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    let legacy = variant == typr_lib::transcribe_cohere::LEGACY_VARIANT;
-    if !legacy && !typr_lib::transcribe_cohere::VARIANTS.contains(&variant.as_str()) { return Err("Unknown Cohere model.".into()); }
+    if !typr_lib::transcribe_cohere::VARIANTS.contains(&variant.as_str()) { return Err("Unknown Cohere model.".into()); }
     if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
-    let target = state.app_dir.join(if legacy { typr_lib::transcribe_cohere::legacy_dir_name() }
-        else { typr_lib::transcribe_cohere::model_dir_name(&variant) });
+    let target = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
     tokio::task::spawn_blocking(move || {
         typr_lib::gguf_asr::release_directory(&target);
         if target.exists() { std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {e}"))?; }
@@ -1774,7 +1767,6 @@ fn main() {
             download_parakeet_model,
             delete_parakeet_model,
             check_cohere_downloaded,
-            check_cohere_legacy_present,
             download_cohere_model,
             delete_cohere_model,
             get_local_cleanup_status,

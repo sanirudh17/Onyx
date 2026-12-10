@@ -4,16 +4,14 @@
 //! Cohere Transcribe 2 is an offline encoder-decoder: it has no native
 //! streaming. Onyx decodes completed speech chunks while the user is still
 //! talking (`gguf_asr::BufferedLive`), so at release only the final chunk
-//! remains. It replaces Cohere Transcribe 03-2026, whose selection migrates to
-//! 2.0; the old weights are not deleted silently (see `legacy_dir_name`).
+//! remains. Cohere Transcribe 1 (03-2026) is no longer supported; a saved
+//! selection of it migrates to 2.0 (see `normalize_variant`).
 use std::path::{Path, PathBuf};
 
-/// Settings value of the 2B model (and the migration target of 03-2026).
+/// Settings value of the 2B model.
 pub const DEFAULT_VARIANT: &str = "2.0";
 /// Every selectable variant, in Settings order.
 pub const VARIANTS: [&str; 2] = ["2.0", "2.0-nano"];
-/// The retired Cohere Transcribe 03-2026 selection.
-pub const LEGACY_VARIANT: &str = "03_2026";
 
 /// Pinned Q8_0 conversions published by handy-computer (Apache-2.0 weights),
 /// the same revisions, sizes and digests Hex ships.
@@ -37,8 +35,8 @@ pub fn artifact_for(variant: &str) -> Option<crate::gguf_asr::Artifact> {
     }
 }
 
-/// A saved selection mapped onto a current variant: 03-2026 and anything
-/// unknown become 2.0.
+/// A saved selection mapped onto a current variant: the removed Cohere 1
+/// value ("03_2026") and anything unknown become 2.0.
 pub fn normalize_variant(variant: &str) -> &'static str {
     VARIANTS.into_iter().find(|known| *known == variant).unwrap_or(DEFAULT_VARIANT)
 }
@@ -49,10 +47,6 @@ pub fn model_dir_name(variant: &str) -> &'static str {
         _ => "cohere-transcribe-2.0-gguf",
     }
 }
-
-/// Where Cohere Transcribe 03-2026 (2.4 GB) was installed. Settings offers to
-/// delete it; it is never used for recognition again.
-pub fn legacy_dir_name() -> &'static str { "cohere-transcribe-03-2026-gguf" }
 
 pub fn model_files_present_for(directory: &Path, variant: &str) -> bool {
     let Some(artifact) = artifact_for(normalize_variant(variant)) else { return false };
@@ -89,7 +83,7 @@ mod tests {
             assert!(!artifact.url().contains("/main/"));
             assert!(artifact.filename.ends_with("-Q8_0.gguf"));
         }
-        assert!(artifact_for(LEGACY_VARIANT).is_none());
+        assert!(artifact_for("03_2026").is_none(), "Cohere 1 is not downloadable");
         assert!(artifact_for("../../x").is_none());
     }
 
@@ -100,7 +94,6 @@ mod tests {
         assert_eq!(normalize_variant("2.0-nano"), "2.0-nano");
         assert_eq!(model_dir_name("03_2026"), "cohere-transcribe-2.0-gguf");
         assert_eq!(model_dir_name("2.0-nano"), "cohere-transcribe-2.0-nano-gguf");
-        assert_ne!(legacy_dir_name(), model_dir_name("2.0"));
     }
 
     #[test]

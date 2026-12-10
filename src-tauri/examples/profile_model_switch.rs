@@ -3,7 +3,7 @@ use std::time::Instant;
 #[tokio::main]
 async fn main() -> Result<(), String> {
     let root = dirs::config_dir().ok_or("No app directory")?.join("com.typr.app");
-    let cohere = root.join(typr_lib::transcribe_cohere::model_dir_name("03_2026"));
+    let cohere = root.join(typr_lib::transcribe_cohere::model_dir_name("2.0"));
     let variant = std::env::args().nth(2).unwrap_or_else(|| "unified-en".into());
     let parakeet = root.join(typr_lib::transcribe_parakeet::model_dir_name(&variant));
     let audio = std::env::args_os().nth(1).map(std::path::PathBuf::from);

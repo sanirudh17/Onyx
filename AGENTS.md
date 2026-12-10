@@ -85,5 +85,5 @@ clips; upstream lists streaming as unsupported. Onyx gets low release latency
 from `gguf_asr::BufferedLive` (decode finished chunks while the user talks).
 Runs use `language = en` and `TimestampKind::None` (`gguf_asr::run_options`);
 `Auto` would run the word-alignment heads on every dictation for nothing.
-The retired 03-2026 selection migrates to `2.0`; its weights are only deleted
-when the user clicks "Delete old model".
+Cohere 1 (03-2026) is removed from the app; only a saved `03_2026` setting
+value is still mapped to `2.0` so old configs load.

@@ -39,7 +39,7 @@ async fn main() -> Result<(), String> {
         let mut failures=Vec::new();
         for engine in ["cohere","parakeet","cloud"] {
             if engine=="cloud" && std::env::var("TYPR_LIVE_ASR_TEST").as_deref()!=Ok("1") {continue;}
-            let model=app_dir.join(if engine=="cohere" {"cohere-transcribe-03-2026-gguf"} else {"parakeet-tdt-0.6b-v3-int8"});
+            let model=app_dir.join(if engine=="cohere" {typr_lib::transcribe_cohere::model_dir_name("2.0")} else {"parakeet-tdt-0.6b-v3-int8"});
             if engine!="cloud" && !model.is_dir() { println!("SKIP {engine}: model unavailable");continue; }
           for (variant,audio) in [("legacy",&legacy),("candidate",&prepared)] {
             let mut padded=audio.clone(); padded.extend_from_slice(&[0.0;6400]);

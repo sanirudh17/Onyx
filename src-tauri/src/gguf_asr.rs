@@ -175,7 +175,13 @@ fn load_backend(path: &Path, force_cpu: bool) -> Result<Model, String> {
     if !matches!(device.device_type, DeviceType::Gpu) {
         if let Ok(mut standby) = STANDBY.lock() { *standby = None; }
     }
-    println!("[Onyx] GGUF model ready: architecture={} variant={} backend={} device={}", model.arch(), model.variant(), device.kind, device.description);
+    let ready = format!("GGUF model ready: architecture={} variant={} backend={} device={}", model.arch(), model.variant(), device.kind, device.description);
+    // <app dir>/<model dir>/model.gguf: the release build has no console, so
+    // record which model and device actually loaded in typr.log as well.
+    match path.parent().and_then(Path::parent) {
+        Some(app_dir) => crate::debug_log::log(app_dir, &ready),
+        None => println!("[Onyx] {ready}"),
+    }
     *cache = Some(CachedModel { path: path.to_path_buf(), model: model.clone(), warmed: false, stream_ready: false, device_type: device.device_type, loaded_at: std::time::Instant::now(), last_run: None });
     Ok(model)
 }

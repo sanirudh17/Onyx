@@ -28,7 +28,7 @@ async fn main() -> Result<(), String> {
             samples.extend_from_slice(&[0.0; 6400]);
             std::fs::write(&temporary, audio_chunker::samples_to_wav_bytes(&samples, 16000)?).map_err(|e|e.to_string())?;
             for engine in ["cohere", "parakeet", "cloud"] {
-                let model = app_dir.join(if engine == "cohere" {"cohere-transcribe-03-2026-gguf"} else {"parakeet-tdt-0.6b-v3-int8"});
+                let model = app_dir.join(if engine == "cohere" {typr_lib::transcribe_cohere::model_dir_name("2.0")} else {"parakeet-tdt-0.6b-v3-int8"});
                 if engine == "cloud" && std::env::var("TYPR_LIVE_ASR_TEST").as_deref() != Ok("1") {continue;}
                 if engine != "cloud" && !model.is_dir() { println!("SKIP {engine}: model not installed"); continue; }
                 if scale == 1.0 {
