@@ -8,12 +8,13 @@ old model files are not automatically deleted; their app selections and download
 | --- | --- | ---: |
 | Parakeet Unified English Q8 | Current English-only architecture; supports native streaming upstream | 731,357,568 |
 | Parakeet TDT v3 Q8 | Current multilingual TDT family, 25 languages | 739,508,576 |
-| Cohere Transcribe 03-2026 Q8 | Local multilingual recognition, automatic acceleration | 2,410,655,232 |
+| Cohere Transcribe 2.0 Q8 | Most accurate local recognition (2.1B), automatic acceleration | 2,352,361,856 |
+| Cohere Transcribe 2.0 Nano Q8 | Smaller, ~3-4x faster Cohere 2 (456M) | 527,797,280 |
 | Whisper Large v3 Turbo Q5 | Current Turbo family, lower memory quantization | 574,041,195 |
 | Whisper Large v3 Turbo | Full precision Turbo conversion | 1,624,555,275 |
 | Whisper Large v3 Q5 | Large v3 family, higher resource use | 1,081,140,203 |
 
-Unified English uses native GPU streaming when available. TDT v3 and Cohere use complete-recording processing; their selectors do not describe them as streaming. CPU speed and accuracy depend on the
+Unified English uses native GPU streaming when available. TDT v3 and Cohere Transcribe 2 are offline models (transcribe.cpp lists streaming as unsupported for `cohere_v2`); Onyx decodes their completed speech chunks while the user is still talking, so only the final chunk remains at release. Cohere Transcribe 03-2026 is retired: its selection migrates to 2.0, and its 2.4 GB weights are removed only from Settings. CPU speed and accuracy depend on the
 machine, microphone, language and recording. Newer architecture or conversion
 does not guarantee every word will be more accurate.
 
@@ -26,7 +27,7 @@ Whisper Turbo is substantially slower than Parakeet on this CPU; the latest
 model family is not a promise of lower latency.
 
 Parakeet uses Hex's MIT transcribe.cpp vocabulary fork, pinned at
-`7045d1c0fe7cee37747b2792977421d435e75fca`. Supported models receive a bounded,
+`48a100638f108a5c65ebce08658fb05a08cdf000` (transcribe.cpp 0.6.0 + Cohere 2). Supported models receive a bounded,
 ranked list of enabled dictionary spellings and snippet triggers. Aliases and
 snippet payloads are excluded. Decoder hints compete with acoustic evidence;
 they never impose unconditional text replacements. Cohere uses the same local
@@ -49,9 +50,13 @@ interrupted or corrupt download does not replace the installed artifact.
   NVIDIA. [Q8 conversion](https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf).
 - [OpenAI Whisper](https://github.com/openai/whisper): MIT.
   [Official whisper.cpp conversions](https://huggingface.co/ggerganov/whisper.cpp).
-- [Cohere Transcribe](https://huggingface.co/CohereLabs/cohere-transcribe-03-2026): Apache-2.0.
+- [Cohere Transcribe 2.0](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and
+  [2.0 Nano](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano): Apache-2.0.
+  [Q8 conversions](https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf).
+- [Hex cleanup tagger v3.1](https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3):
+  fine-tuned ModernBERT/Ettin encoder (Apache-2.0); runtime ported from Hex (MIT).
 - [transcribe.cpp vocabulary fork](https://github.com/anomalyco/transcribe.cpp): MIT;
-  Rust binding `transcribe-cpp` 0.4.1. Vulkan backend on Windows x64; CPU fallback remains available.
+  Rust binding `transcribe-cpp` 0.6.0. Vulkan backend on Windows x64; CPU fallback remains available.
 - [Hex](https://github.com/anomalyco/hex): MIT. Its model catalog and session
   lifecycle informed this integration; Onyx's adapter is original code.
 

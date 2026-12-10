@@ -489,7 +489,7 @@ function renderHome(items: Item[]) {
 }
 
 interface SettingsView {
-  hotkey: string; engine: string; parakeetModel: string; cohereModel: string; aiEnabled: boolean;
+  hotkey: string; engine: string; parakeetModel: string; cohereModel: string; localCleanup?: boolean; aiEnabled: boolean;
   aiProvider: string; geminiModel: string; aiModel: string; localModel: string; recordingMode: string;
 }
 async function renderSetup() {
@@ -502,8 +502,8 @@ async function renderSetup() {
   try { s = await invoke<SettingsView>("get_settings"); } catch { return; }
   if (caps) renderKeycaps(caps, s.hotkey || "CmdOrCtrl+Shift+Space");
   const engine = s.engine === "parakeet" ? `Parakeet ${s.parakeetModel === "v3-gguf" ? "TDT v3" : "Unified English"}`
-    : s.engine === "cohere" ? "Cohere Transcribe" : s.engine === "cloud" ? "Groq cloud" : "Whisper";
-  const cleanup = !s.aiEnabled ? "Standard cleanup" : s.aiProvider === "local" ? "On-device AI cleanup"
+    : s.engine === "cohere" ? (s.cohereModel === "2.0-nano" ? "Cohere Transcribe 2 Nano" : "Cohere Transcribe 2") : s.engine === "cloud" ? "Groq cloud" : "Whisper";
+  const cleanup = !s.aiEnabled ? (s.localCleanup !== false ? "Local cleanup" : "Standard cleanup") : s.aiProvider === "local" ? "On-device AI cleanup"
     : s.aiProvider === "gemini" ? "Gemini cleanup" : "Groq cleanup";
   const mode = SHORTCUT_MODES.find((m) => m.id === s.recordingMode) || SHORTCUT_MODES[2];
   if (modeNode) modeNode.textContent = mode.hint;

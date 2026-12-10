@@ -23,6 +23,7 @@ interface Settings {
   parakeetModel: string;
   localModelCatalogVersion: number;
   cohereModel: string;
+  localCleanup: boolean;
   aiEnabled: boolean;
   aiModel: string;
   writeModel: string;
@@ -655,7 +656,8 @@ async function loadSettings() {
   // Cloud / Parakeet / Cohere models
   setCloudModel(currentSettings.cloudModel || "accurate");
   setParakeetModel(currentSettings.parakeetModel || "unified-en");
-  setCohereModel(currentSettings.cohereModel || "03_2026");
+  setCohereModel(currentSettings.cohereModel);
+  setLocalCleanup(currentSettings.localCleanup !== false);
 
   // Recording mode
   setRecordingMode(currentSettings.recordingMode);
@@ -705,6 +707,7 @@ async function loadSettings() {
     checkModelStatus(),
     refreshParakeetDownloadState(),
     refreshCohereDownloadState(),
+    refreshLocalCleanupState(),
     loadAppRules(),
     refreshAiModels(),
     refreshLocalPreparation(),
@@ -790,8 +793,16 @@ async function refreshParakeetDownloadState() {
   updateEngineSetupNote();
 }
 
-function setCohereModel(_variant: string) {
-  const v = "03_2026";
+const COHERE_VARIANTS = ["2.0", "2.0-nano"];
+const COHERE_SIZES: Record<string, string> = { "2.0": "about 2.35 GB", "2.0-nano": "about 528 MB" };
+
+function normalizeCohereVariant(variant: string | undefined): string {
+  // Cohere Transcribe 03-2026 (and any unknown value) migrates to 2.0, as on the backend.
+  return COHERE_VARIANTS.includes(variant || "") ? (variant as string) : "2.0";
+}
+
+function setCohereModel(variant: string) {
+  const v = normalizeCohereVariant(variant);
   currentSettings.cohereModel = v;
   cohereModelSelect.value = v;
   syncCustomSelectDisplay(cohereModelSelect);
@@ -800,7 +811,7 @@ function setCohereModel(_variant: string) {
 async function refreshCohereDownloadState() {
   try {
     const present = await invoke<boolean>("check_cohere_downloaded", {
-      variant: currentSettings.cohereModel || "03_2026",
+      variant: normalizeCohereVariant(currentSettings.cohereModel),
     });
     cohereDownloadBtn.textContent = present ? "Re-download" : "Download";
     cohereDeleteBtn.classList.toggle("hidden", !present);
@@ -808,6 +819,12 @@ async function refreshCohereDownloadState() {
   } catch {
     cohereDownloadBtn.textContent = "Download";
     cohereDeleteBtn.classList.add("hidden");
+  }
+  try {
+    const legacy = await invoke<boolean>("check_cohere_legacy_present");
+    document.getElementById("cohere-legacy-note")!.classList.toggle("hidden", !legacy);
+  } catch {
+    document.getElementById("cohere-legacy-note")!.classList.add("hidden");
   }
   updateEngineSetupNote();
 }
@@ -825,7 +842,7 @@ function updateEngineSetupNote() {
       "No Parakeet model downloaded yet — dictation won't work until you download one. Click Download above (about 740 MB).";
   } else if (currentSettings.engine === "cohere" && !cohereModelPresent) {
     msg =
-      "No Cohere model downloaded yet — dictation won't work until you download one. Click Download above (about 2.4 GB).";
+      `No Cohere model downloaded yet — dictation won't work until you download one. Click Download above (${COHERE_SIZES[normalizeCohereVariant(currentSettings.cohereModel)]}).`;
   } else if (currentSettings.engine === "cloud" && !(currentSettings.groqApiKey || "").trim()) {
     msg =
       "No Groq API key set — cloud transcription won't work until you add one. Get a free key at console.groq.com (Groq, not grok.com).";
@@ -1236,7 +1253,7 @@ cohereModelSelect.addEventListener("change", () => {
 });
 
 cohereDownloadBtn.addEventListener("click", async () => {
-  const variant = currentSettings.cohereModel || "03_2026";
+  const variant = normalizeCohereVariant(currentSettings.cohereModel);
   cohereDownloadBtn.disabled = true;
   cohereDownloadBtn.textContent = "Downloading…";
   cohereDownloading = true;
@@ -1328,10 +1345,10 @@ parakeetDeleteBtn.addEventListener("click", async () => {
 });
 
 cohereDeleteBtn.addEventListener("click", async () => {
-  const variant = currentSettings.cohereModel || "03_2026";
+  const variant = normalizeCohereVariant(currentSettings.cohereModel);
   cohereDeleteBtn.disabled = true;
   const originalLabel = cohereDeleteBtn.textContent;
-  cohereDeleteBtn.textContent = "Removing?";
+  cohereDeleteBtn.textContent = "Removing…";
   try {
     await invoke("delete_cohere_model", { variant });
     showToast("Cohere model removed from disk");
@@ -1341,6 +1358,91 @@ cohereDeleteBtn.addEventListener("click", async () => {
     cohereDeleteBtn.disabled = false;
     cohereDeleteBtn.textContent = originalLabel;
     await refreshCohereDownloadState();
+  }
+});
+
+// The retired Cohere Transcribe 03-2026 weights are never deleted silently.
+document.getElementById("cohere-legacy-delete-btn")!.addEventListener("click", async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    await invoke("delete_cohere_model", { variant: "03_2026" });
+    showToast("Old Cohere model removed from disk");
+  } catch (e) {
+    showToast(String(e));
+  } finally {
+    button.disabled = false;
+    await refreshCohereDownloadState();
+  }
+});
+
+// Local cleanup ("Clean up what I say"): Hex's on-device tagger.
+interface LocalCleanupStatus { enabled: boolean; installed: boolean; installing: boolean; loaded: boolean; downloadBytes: number; }
+const localCleanupStatusEl = document.getElementById("local-cleanup-status")!;
+const localCleanupDeleteBtn = document.getElementById("local-cleanup-delete-btn") as HTMLButtonElement;
+let localCleanupDownloading = false;
+
+function setLocalCleanup(enabled: boolean) {
+  currentSettings.localCleanup = enabled;
+  document.getElementById("local-cleanup-on")!.classList.toggle("active", enabled);
+  document.getElementById("local-cleanup-off")!.classList.toggle("active", !enabled);
+}
+
+async function refreshLocalCleanupState() {
+  try {
+    const status = await invoke<LocalCleanupStatus>("get_local_cleanup_status");
+    const mb = Math.round(status.downloadBytes / 1_000_000);
+    let text = "";
+    if (localCleanupDownloading || status.installing) text = `Downloading the cleanup model (${mb} MB)…`;
+    else if (!status.installed) text = currentSettings.localCleanup
+      ? `The cleanup model (${mb} MB) downloads automatically before your next dictation.`
+      : "";
+    else if (currentSettings.localCleanup) text = status.loaded ? "Ready (loaded)" : "Ready";
+    localCleanupStatusEl.textContent = text;
+    localCleanupDeleteBtn.classList.toggle("hidden", !status.installed || localCleanupDownloading);
+  } catch {
+    localCleanupStatusEl.textContent = "";
+  }
+}
+
+async function downloadLocalCleanup() {
+  if (localCleanupDownloading) return;
+  localCleanupDownloading = true;
+  await refreshLocalCleanupState();
+  try {
+    await invoke("download_local_cleanup_model");
+    showToast("Local cleanup ready");
+  } catch (e) {
+    showToast(String(e));
+  } finally {
+    localCleanupDownloading = false;
+    await refreshLocalCleanupState();
+  }
+}
+
+document.getElementById("local-cleanup-on")!.addEventListener("click", async () => {
+  setLocalCleanup(true);
+  await saveSettings();
+  const status = await invoke<LocalCleanupStatus>("get_local_cleanup_status").catch(() => null);
+  if (status && !status.installed) await downloadLocalCleanup();
+  else await refreshLocalCleanupState();
+});
+document.getElementById("local-cleanup-off")!.addEventListener("click", async () => {
+  setLocalCleanup(false);
+  await saveSettings();
+  await refreshLocalCleanupState();
+});
+localCleanupDeleteBtn.addEventListener("click", async () => {
+  localCleanupDeleteBtn.disabled = true;
+  try {
+    await invoke("delete_local_cleanup_model");
+    setLocalCleanup(false);
+    showToast("Cleanup model removed; local cleanup is off");
+  } catch (e) {
+    showToast(String(e));
+  } finally {
+    localCleanupDeleteBtn.disabled = false;
+    await refreshLocalCleanupState();
   }
 });
 

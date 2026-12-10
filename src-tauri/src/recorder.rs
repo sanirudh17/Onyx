@@ -280,6 +280,9 @@ impl Recorder {
         recognition_terms: Vec<String>,
     ) -> Result<(), String> {
         crate::model_cache::note_activity();
+        // Load the local cleanup tagger behind the speaker (no-op when off or
+        // already warm; downloads its 27 MB model once if missing).
+        if !self.is_write_active() { crate::cleanup_tagger::prepare_for_capture(); }
         // Warm Chromium's accessibility provider while the user speaks. The
         // actual before-paste anchor is still acquired afresh below.
         if self.learning.is_enabled() && !self.is_write_active() {
@@ -793,6 +796,28 @@ impl Recorder {
         };
         crate::debug_log::log(app_dir, &format!("STAGE 2 [dictionary]: {}", replaced));
 
+        // Local cleanup ("Clean up what I say", Hex's on-device tagger): drops
+        // fillers, stutters, false starts and "x, wait no, y" self-corrections
+        // and formats spoken emails/times, before the AI or deterministic pass.
+        // It only removes or re-cases words, never invents them, and keeps
+        // every dictionary spelling and snippet trigger. Snippet text and Write
+        // Mode instructions stay literal, and so do voice commands ("camel case",
+        // "new line", ...): the command pass below must see their exact words.
+        // Bounded (1 s at most) and fail-open.
+        let replaced = if standalone_snippet.is_none() && write_session.is_none() && crate::cleanup_tagger::enabled()
+            && !commands::contains_command(&replaced) {
+            let protected = dictionary.lock().unwrap().protected_terms();
+            let (input, engine) = (replaced.clone(), settings.engine.clone());
+            let cleaned = tokio::task::spawn_blocking(move || crate::cleanup_tagger::clean(&input, &engine, &protected)).await
+                .unwrap_or_default();
+            crate::debug_log::log(app_dir, &format!("PERF capture={capture_id} local_cleanup_ms={} ran={} fallback={}",
+                cleaned.latency_ms, cleaned.ran, cleaned.fallback.as_deref().unwrap_or("none")));
+            if cleaned.ran && !cleaned.text.trim().is_empty() {
+                crate::debug_log::log(app_dir, &format!("STAGE 2b [local cleanup]: {}", cleaned.text));
+                cleaned.text
+            } else { replaced }
+        } else { replaced };
+
         // Assemble spoken email addresses ("name at gmail dot com") into real ones. Must run
         // before both the AI pass and the deterministic cleanup: the LLM only promises to
         // preserve addresses it can recognize, and the entity guard can only protect one that
@@ -1229,7 +1254,9 @@ impl Recorder {
 pub fn engine_label(settings: &Settings) -> String {
     match settings.engine.as_str() {
         "parakeet" => if settings.parakeet_model == "v3-gguf" { "Parakeet TDT v3" } else { "Parakeet Unified English" }.into(),
-        "cohere" => "Cohere Transcribe".into(),
+        "cohere" => if crate::transcribe_cohere::normalize_variant(&settings.cohere_model) == "2.0-nano" {
+            "Cohere Transcribe 2 Nano".into()
+        } else { "Cohere Transcribe 2".into() },
         "cloud" => format!("Groq {}", if settings.cloud_model.contains("turbo") { "Whisper Turbo" } else { "Whisper" }),
         _ => crate::whisper_gguf::label(&settings.whisper_model).into(),
     }

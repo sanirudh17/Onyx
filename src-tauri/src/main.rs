@@ -789,6 +789,9 @@ async fn save_settings(
     *state.settings.lock().unwrap() = settings.clone();
     // Agent cleanup: stop agents no longer selected, warm the chosen one.
     typr_lib::pause_skip::set_enabled(settings.skip_long_pauses);
+    if old_settings.local_cleanup != settings.local_cleanup {
+        typr_lib::cleanup_tagger::set_enabled(settings.local_cleanup);
+    }
     typr_lib::sounds::configure(&settings.sound_theme, settings.sound_volume);
     if !(settings.ai_enabled && settings.ai_provider == "local") || old_settings.local_model != settings.local_model {
         typr_lib::local_llm::shutdown();
@@ -1394,7 +1397,13 @@ async fn download_parakeet_model(
 #[tauri::command]
 fn check_cohere_downloaded(state: State<AppState>, variant: String) -> bool {
     let dir = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
-    typr_lib::transcribe_cohere::model_files_present(&dir)
+    typr_lib::transcribe_cohere::model_files_present_for(&dir, &variant)
+}
+
+/// Whether the retired Cohere Transcribe 03-2026 weights (2.4 GB) are still on disk.
+#[tauri::command]
+fn check_cohere_legacy_present(state: State<AppState>) -> bool {
+    state.app_dir.join(typr_lib::transcribe_cohere::legacy_dir_name()).exists()
 }
 
 #[tauri::command]
@@ -1403,7 +1412,7 @@ async fn download_cohere_model(
     state: State<'_, AppState>,
     variant: String,
 ) -> Result<(), String> {
-    let artifact = typr_lib::transcribe_cohere::artifact();
+    let artifact = typr_lib::transcribe_cohere::artifact_for(&variant).ok_or("Unknown Cohere model.")?;
     let target = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
     typr_lib::transcribe_cohere::release_model();
     downloader::download_verified_model(app.clone(), &artifact.url(), &target.join("model.gguf"), artifact.bytes, artifact.sha256).await?;
@@ -1443,14 +1452,41 @@ async fn delete_parakeet_model(
 async fn delete_cohere_model(
     state: State<'_, AppState>, variant: String,
 ) -> Result<(), String> {
-    if variant != "03_2026" { return Err("Unknown current Cohere model.".into()); }
+    let legacy = variant == typr_lib::transcribe_cohere::LEGACY_VARIANT;
+    if !legacy && !typr_lib::transcribe_cohere::VARIANTS.contains(&variant.as_str()) { return Err("Unknown Cohere model.".into()); }
     if state.recorder.get_state() != RecordingState::Ready { return Err("Finish the current recording before removing a model.".into()); }
-    let target = state.app_dir.join(typr_lib::transcribe_cohere::model_dir_name(&variant));
+    let target = state.app_dir.join(if legacy { typr_lib::transcribe_cohere::legacy_dir_name() }
+        else { typr_lib::transcribe_cohere::model_dir_name(&variant) });
     tokio::task::spawn_blocking(move || {
         typr_lib::gguf_asr::release_directory(&target);
         if target.exists() { std::fs::remove_dir_all(&target).map_err(|e| format!("Failed to delete model directory: {e}"))?; }
         Ok(())
     }).await.map_err(|e| format!("Model removal failed: {e}"))?
+}
+
+#[tauri::command]
+fn get_local_cleanup_status() -> typr_lib::cleanup_tagger::Status {
+    typr_lib::cleanup_tagger::status()
+}
+
+#[tauri::command]
+async fn download_local_cleanup_model() -> Result<(), String> {
+    tokio::task::spawn_blocking(typr_lib::cleanup_tagger::install_blocking).await
+        .map_err(|e| format!("Cleanup model download failed: {e}"))?
+}
+
+#[tauri::command]
+async fn delete_local_cleanup_model(state: State<'_, AppState>) -> Result<(), String> {
+    tokio::task::spawn_blocking(typr_lib::cleanup_tagger::remove_model).await
+        .map_err(|e| format!("Cleanup model removal failed: {e}"))??;
+    // Removing the model switches local cleanup off until it is downloaded again.
+    let mut settings = state.settings.lock().unwrap().clone();
+    if settings.local_cleanup {
+        settings.local_cleanup = false;
+        settings.save(&state.app_dir)?;
+        *state.settings.lock().unwrap() = settings;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1693,6 +1729,9 @@ fn main() {
     let dictionary = Dictionary::load(&app_dir);
     let initial_hotkey = settings.hotkey.clone();
     typr_lib::sounds::configure(&settings.sound_theme, settings.sound_volume);
+    // Local cleanup loads lazily on the first capture (downloading its 27 MB
+    // model on demand), never at launch: startup stays as fast as before.
+    typr_lib::cleanup_tagger::init(app_dir.clone(), settings.local_cleanup);
     let runtime_settings = typr_lib::settings::RuntimeSettings {
         acceleration: Mutex::new(settings.whisper_acceleration.clone()),
     };
@@ -1735,8 +1774,12 @@ fn main() {
             download_parakeet_model,
             delete_parakeet_model,
             check_cohere_downloaded,
+            check_cohere_legacy_present,
             download_cohere_model,
             delete_cohere_model,
+            get_local_cleanup_status,
+            download_local_cleanup_model,
+            delete_local_cleanup_model,
             get_settings,
             list_ai_models,
             save_settings,
@@ -1971,6 +2014,7 @@ fn main() {
                         });
                         typr_lib::gpu_guard::clear_clean_exit();
                         typr_lib::local_llm::shutdown();
+                        typr_lib::cleanup_tagger::shutdown();
                         std::process::exit(0);
                     }
                     _ => {}

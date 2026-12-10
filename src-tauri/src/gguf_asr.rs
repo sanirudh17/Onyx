@@ -186,6 +186,25 @@ fn session_options(device_type: DeviceType) -> SessionOptions {
     SessionOptions { n_threads: if matches!(device_type, DeviceType::Gpu | DeviceType::Igpu) { 1 } else { 0 }, ..Default::default() }
 }
 
+/// Run options for one recognition. Cohere Transcribe 2 (`cohere_v2`): ask
+/// for English like every other Onyx engine (auto-detect is slower to settle
+/// on short clips and Onyx's cleanup/AI pipeline is English), and skip its
+/// word-timestamp heads and forced alignment, which `Auto` would otherwise run
+/// on every dictation although Onyx only reads the text. Verbatim (the model
+/// default) is kept: fillers and self-corrections are removed afterwards by
+/// local cleanup, which protects dictionary terms.
+fn run_options(model: &Model, vocabulary: &[String]) -> RunOptions {
+    let mut options = RunOptions::default();
+    if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
+    if is_cohere_v2(&model.arch()) {
+        options.language = Some("en".into());
+        options.timestamps = transcribe_cpp::TimestampKind::None;
+    }
+    options
+}
+
+fn is_cohere_v2(arch: &str) -> bool { arch == "cohere_v2" }
+
 pub fn prewarm(directory: &Path) -> Result<(), String> {
     prepare(directory, false)
 }
@@ -244,7 +263,7 @@ fn warm_model(loaded: &mut CachedModel, selection: Option<&Path>) -> Result<bool
         let lengths: &[usize] = if long_first { &[24_000, 400_000] } else { &[24_000] };
         for &samples in lengths {
             if selection.is_some_and(|dir| !still_selected(dir)) { return Ok(false); }
-            session.run(&vec![0.0; samples], &RunOptions::default())
+            session.run(&vec![0.0; samples], &run_options(&loaded.model, &[]))
                 .map_err(|e| format!("Could not warm the local decoder: {e}"))?;
         }
         if !loaded.warmed && matches!(loaded.device_type, DeviceType::Gpu | DeviceType::Igpu)
@@ -585,8 +604,7 @@ pub(crate) fn merge_tolerant(parts: Vec<(ChunkText, bool)>) -> Result<String, St
 }
 
 fn decode_samples(model: &Model, samples: &[f32], vocabulary: &[String]) -> Result<String, String> {
-        let mut options = RunOptions::default();
-        if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
+        let options = run_options(model, vocabulary);
         let device = model.device().map_err(|e| format!("Could not identify inference device: {e}"))?;
         println!("[Onyx] Local recognition vocabulary_terms={} backend={}", options.vocabulary.len(), device.kind);
         // Use the already normalized capture, without the legacy int8-specific
@@ -664,8 +682,7 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
     prewarm(directory)?;
     let model = load(&directory.join("model.gguf"))?;
     let device = model.device().map_err(|e| format!("Could not identify inference device: {e}"))?;
-    let mut options = RunOptions::default();
-    if model.supports(transcribe_cpp::Feature::Vocabulary) { options.vocabulary = vocabulary.to_vec(); }
+    let options = run_options(&model, vocabulary);
     let mut session = model.session_with(&session_options(device.device_type))
         .map_err(|e| format!("Could not start the local speech decoder: {e}"))?;
     let mut resampler = crate::audio::StreamingResampler::new(source_rate, 16_000);
@@ -719,7 +736,7 @@ fn buffered_worker(directory: &Path, recorder: std::sync::Arc<Mutex<crate::audio
             return Ok(BufferedResult { text, completed_chunks: completed, raw_samples: cursor, tail_ms: 0 });
         }
         if keep_awake && last_gpu.elapsed() >= std::time::Duration::from_millis(800) {
-            let _ = session.run(&KEEP_AWAKE_SILENCE, &RunOptions::default());
+            let _ = session.run(&KEEP_AWAKE_SILENCE, &options);
             last_gpu = std::time::Instant::now();
         }
         std::thread::park_timeout(std::time::Duration::from_millis(150));
@@ -877,6 +894,70 @@ mod tests {
         println!("buffered: completed_chunks={} release_tail_ms={}\n  {}", buffered.completed_chunks, buffered.tail_ms, buffered.text);
         println!("batch: {}ms\n  {}", started.elapsed().as_millis(), batch);
         assert!(!buffered.text.trim().is_empty());
+    }
+    /// Speed/accuracy benchmark across local GGUF models, through the app's own
+    /// paths: cold load + graph warm-up, complete-recording batch decode on the
+    /// automatic device (GPU when available) and forced CPU, and the buffered
+    /// decode-while-talking path fed in real time, measuring what the user waits
+    /// after releasing the hotkey.
+    /// ONYX_BENCH_DIRS="dirA;dirB" ONYX_BENCH_WAVS="a.wav;b.wav" [ONYX_BENCH_CPU=1]
+    /// cargo test --release --lib gguf_asr::tests::live_model_benchmark -- --ignored --nocapture --test-threads=1
+    #[test]
+    #[ignore]
+    fn live_model_benchmark() {
+        let split = |key: &str| std::env::var(key).unwrap().split(';').filter(|s| !s.is_empty()).map(PathBuf::from).collect::<Vec<_>>();
+        let (dirs, wavs) = (split("ONYX_BENCH_DIRS"), split("ONYX_BENCH_WAVS"));
+        let cpu = std::env::var("ONYX_BENCH_CPU").is_ok();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let read = |wav: &Path| -> Vec<f32> { hound::WavReader::open(wav).unwrap().samples::<i16>().map(|s| s.unwrap() as f32 / 32768.0).collect() };
+        for dir in &dirs {
+            let name = dir.file_name().unwrap().to_string_lossy().to_string();
+            release();
+            let t = std::time::Instant::now();
+            prewarm(dir).unwrap();
+            let status = device_status(&dir.join("model.gguf")).unwrap();
+            println!("\n=== {name}: cold load+warm {} ms on {} ({}) gpu={}", t.elapsed().as_millis(), status.name, status.backend, status.gpu);
+            for wav in &wavs {
+                let secs = read(wav).len() as f64 / 16_000.0;
+                let mut runs = Vec::new();
+                let mut text = String::new();
+                for _ in 0..3 {
+                    let t = std::time::Instant::now();
+                    text = rt.block_on(transcribe(dir, wav)).unwrap();
+                    runs.push(t.elapsed().as_millis());
+                }
+                runs.sort();
+                println!("  batch {:<16} {:>5.1}s audio: {:>5} ms median ({:>5.0}x realtime) | {}", wav.file_name().unwrap().to_string_lossy(), secs, runs[1], secs * 1000.0 / runs[1].max(1) as f64, text);
+            }
+            // Buffered decode-while-talking, fed at real time like a microphone.
+            for wav in &wavs {
+                let samples = read(wav);
+                let mut recorder = crate::audio::AudioRecorder::new();
+                recorder.set_source_format_for_test(16_000, 1);
+                let recorder = std::sync::Arc::new(Mutex::new(recorder));
+                let live = BufferedLive::start(dir, recorder.clone(), Vec::new()).unwrap();
+                for block in samples.chunks(1_600) {
+                    recorder.lock().unwrap().push_raw_samples_for_test(block);
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                let expected = recorder.lock().unwrap().raw_sample_count();
+                let out = live.finish(expected).unwrap();
+                println!("  live  {:<16} release-to-text {:>5} ms ({} chunks decoded while talking) | {}", wav.file_name().unwrap().to_string_lossy(), out.tail_ms, out.completed_chunks, out.text);
+            }
+            if cpu {
+                let path = dir.join("model.gguf");
+                let model = load_backend(&path, true).unwrap();
+                for wav in &wavs {
+                    let samples = read(wav);
+                    let t = std::time::Instant::now();
+                    let text = decode_samples(&model, &samples, &[]).unwrap();
+                    let ms = t.elapsed().as_millis();
+                    println!("  cpu   {:<16} {:>5} ms ({:>5.1}x realtime) | {}", wav.file_name().unwrap().to_string_lossy(), ms, samples.len() as f64 / 16.0 / ms.max(1) as f64, text);
+                }
+                drop(model);
+            }
+            release();
+        }
     }
     #[test]
     fn near_silent_tap_is_silence_not_a_saved_failure() {

@@ -257,6 +257,19 @@ impl Dictionary {
 
     /// Ranked recognition hints, not replacement mappings. Reserved recent
     /// entries follow the same policy as the Whisper/cloud hotword budget.
+    /// Every enabled dictionary spelling (with its aliases' canonical form) and
+    /// every snippet trigger, uncapped: local cleanup never deletes these
+    /// outside a spoken self-correction or repeat.
+    pub fn protected_terms(&self) -> Vec<String> {
+        let mut terms: Vec<String> = Vec::new();
+        for term in self.entries.iter().filter(|entry| entry.enabled).map(|entry| entry.canonical_term.as_str())
+            .chain(self.replacements.iter().map(|snippet| snippet.find.as_str())) {
+            let term = term.trim();
+            if !term.is_empty() && !terms.iter().any(|known| known.eq_ignore_ascii_case(term)) { terms.push(term.into()); }
+        }
+        terms
+    }
+
     pub fn recognition_terms(&self) -> Vec<String> {
         let mut terms: Vec<String> = Vec::new();
         let mut used = 0;

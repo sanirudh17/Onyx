@@ -29,6 +29,10 @@ pub struct Settings {
     pub local_model_catalog_version: u32,
     #[serde(rename = "cohereModel", default = "default_cohere_model")]
     pub cohere_model: String,
+    /// Local cleanup ("Clean up what I say"): Hex's on-device tagger removes
+    /// fillers, stutters and self-corrections before the dictionary/AI passes.
+    #[serde(rename = "localCleanup", default = "default_true")]
+    pub local_cleanup: bool,
     #[serde(rename = "cloudModel", default = "default_cloud_model")]
     pub cloud_model: String,
     #[serde(rename = "aiEnabled", default)]
@@ -138,7 +142,7 @@ fn default_parakeet_model() -> String {
     "unified-en".to_string()
 }
 
-fn default_cohere_model() -> String { "03_2026".into() }
+fn default_cohere_model() -> String { crate::transcribe_cohere::DEFAULT_VARIANT.into() }
 
 fn default_cloud_model() -> String {
     "accurate".to_string()
@@ -192,6 +196,7 @@ impl Default for Settings {
             parakeet_model: "unified-en".to_string(),
             local_model_catalog_version: 2,
             cohere_model: default_cohere_model(),
+            local_cleanup: true,
             cloud_model: "accurate".to_string(),
             ai_enabled: false,
             ai_model: "qwen/qwen3.8-27b".to_string(),
@@ -325,6 +330,8 @@ impl Settings {
             "v3" | "v3-gguf" => "v3-gguf",
             _ => "unified-en",
         }.into();
+        // Cohere Transcribe 03-2026 is replaced by Cohere Transcribe 2.
+        self.cohere_model = crate::transcribe_cohere::normalize_variant(&self.cohere_model).into();
         // Whisper runs through the GGUF backend now; old whisper.cpp ids map across.
         self.whisper_model = crate::whisper_gguf::normalize(&self.whisper_model).into();
         self.local_model_catalog_version = 2;
@@ -393,6 +400,25 @@ mod tests {
         assert!(!crate::transcribe_parakeet::model_files_present(&replacement));
         assert_eq!(fs::read(replacement.join("model.gguf")).unwrap(), b"GGUF incomplete download");
         fs::remove_dir_all(&root).unwrap();
+    }
+    #[test]
+    fn cohere_03_2026_migrates_to_transcribe_2_and_cleanup_defaults_on() {
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("localCleanup");
+        fields.insert("engine".into(), "cohere".into());
+        fields.insert("cohereModel".into(), "03_2026".into());
+        let mut settings: Settings = serde_json::from_value(legacy.clone()).unwrap();
+        assert!(settings.local_cleanup, "missing localCleanup defaults to on like Hex");
+        settings.normalize_startup();
+        assert_eq!(settings.cohere_model, "2.0");
+        let mut nano = Settings { cohere_model: "2.0-nano".into(), ..Settings::default() };
+        nano.normalize_startup();
+        assert_eq!(nano.cohere_model, "2.0-nano");
+        assert_eq!(Settings::default().cohere_model, "2.0");
+        legacy.as_object_mut().unwrap().insert("localCleanup".into(), false.into());
+        let off: Settings = serde_json::from_value(legacy).unwrap();
+        assert!(!off.local_cleanup);
     }
     #[test]
     fn write_model_migrates_once_and_remains_independent() {

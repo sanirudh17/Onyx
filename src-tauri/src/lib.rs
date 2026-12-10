@@ -12,6 +12,7 @@ pub mod transcribe_cohere;
 pub mod whisper_gguf;
 pub mod recovery;
 pub mod cleanup;
+pub use onyx_cleanup as cleanup_tagger;
 pub mod paste;
 pub mod recorder;
 pub mod downloader;

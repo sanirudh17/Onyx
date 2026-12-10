@@ -46,6 +46,7 @@ All `<select>` elements must use the custom dark panel that matches `.app-picker
 - TypeScript: `C:\Users\sanir\Typr\node_modules\.bin\tsc.cmd --noEmit --project tsconfig.json` (or `npx tsc`) — must be clean.
 - Frontend: `vite build` — must succeed (catches `style.css` stray `}`).
 - Rust: `cargo test --lib` (needs dummy `src-tauri/binaries/*.dll` + `whisper-*.exe` placeholders if `tauri.conf.json` resources are missing). Current baseline: 352 passed.
+- Local cleanup crate: `cargo test -p onyx-cleanup` (its own tests are not part of `--lib`). Real-model check: `cargo run --release -p onyx-cleanup --example eval -- <models-folder>`.
 - Do not edit `package.json` manually for deps — use install command.
 
 ## 5. The lib must not link `tauri-plugin-notification`
@@ -58,3 +59,31 @@ calls `app.notification()...show()`), never in the lib. Linking the plugin (its 
 load** (`STATUS_ENTRYPOINT_NOT_FOUND`, no test even runs; bisected 2026-10-06). The lib
 (`recorder.rs::notify_user`, `audio.rs` warnings) only emits `show-toast` /
 `show-notification` events.
+
+## 6. Local cleanup is Hex's tagger, kept verbatim in its own crate
+
+`src-tauri/crates/onyx-cleanup` is Hex's CleanupTaggerV3.1 runtime (MIT,
+`anomalyco/hex` `src/dictation/cleanup` at df55a43c) in a separate **edition
+2024** crate (Hex uses let chains; Onyx is edition 2021). Onyx re-exports it as
+`typr_lib::cleanup_tagger`. Only `shim.rs` and `lib.rs` are Onyx code; keep the
+rest byte-comparable with upstream so later Hex fixes can be diffed in.
+
+- It runs after the dictionary pass (`recorder.rs` STAGE 2b) and before AI /
+  deterministic cleanup, never for standalone snippets or Write Mode.
+- It is fail-open with a hard deadline (350 ms warm, 1 s while loading): a
+  missing, slow or failing model pastes the words as heard. Do not make the
+  recorder wait on it longer.
+- Every enabled dictionary spelling and snippet trigger is passed as a
+  protected term (`Dictionary::protected_terms`, uncapped).
+- English only (`looks_english` skips other scripts). The model downloads on
+  demand (27 MB, SHA-256 pinned) into `<app dir>/cleanup-v3/`.
+
+## 7. Cohere Transcribe 2 is not a streaming model
+
+Cohere Transcribe 2 / 2 Nano (`cohere_v2`, transcribe.cpp 0.6.0) decode whole
+clips; upstream lists streaming as unsupported. Onyx gets low release latency
+from `gguf_asr::BufferedLive` (decode finished chunks while the user talks).
+Runs use `language = en` and `TimestampKind::None` (`gguf_asr::run_options`);
+`Auto` would run the word-alignment heads on every dictation for nothing.
+The retired 03-2026 selection migrates to `2.0`; its weights are only deleted
+when the user clicks "Delete old model".
