@@ -3,7 +3,7 @@ members = ["crates/onyx-cleanup"]
 
 [package]
 name = "typr"
-version = "0.6.0"
+version = "0.6.1"
 description = "Onyx voice dictation with local and cloud speech recognition"
 authors = ["you"]
 edition = "2021"
