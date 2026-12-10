@@ -41,6 +41,16 @@ pub fn normalize_variant(variant: &str) -> &'static str {
     VARIANTS.into_iter().find(|known| *known == variant).unwrap_or(DEFAULT_VARIANT)
 }
 
+/// Cohere Transcribe 1 (03-2026) is no longer supported and Settings no
+/// longer offers it, so its 2.4 GB download is removed once at startup to give
+/// upgraded installations the space back. Only this exact folder in the app
+/// directory is touched. `None` when there is nothing to remove.
+pub fn remove_retired_model(app_dir: &Path) -> Option<std::io::Result<()>> {
+    let retired = app_dir.join("cohere-transcribe-03-2026-gguf");
+    if !retired.is_dir() { return None; }
+    Some(std::fs::remove_dir_all(&retired))
+}
+
 pub fn model_dir_name(variant: &str) -> &'static str {
     match normalize_variant(variant) {
         "2.0-nano" => "cohere-transcribe-2.0-nano-gguf",
@@ -70,6 +80,22 @@ pub async fn transcribe_cohere(directory: &PathBuf, audio: &PathBuf) -> Result<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retired_cohere_1_download_is_removed_once_and_nothing_else_is_touched() {
+        let app_dir = std::env::temp_dir().join(format!("onyx-retired-cohere-{}", std::process::id()));
+        let retired = app_dir.join("cohere-transcribe-03-2026-gguf");
+        let current = app_dir.join(model_dir_name("2.0"));
+        std::fs::create_dir_all(&retired).unwrap();
+        std::fs::create_dir_all(&current).unwrap();
+        std::fs::write(retired.join("model.gguf"), b"old").unwrap();
+        std::fs::write(current.join("model.gguf"), b"new").unwrap();
+        assert!(matches!(remove_retired_model(&app_dir), Some(Ok(()))));
+        assert!(!retired.exists());
+        assert!(current.join("model.gguf").exists(), "Cohere 2 must be kept");
+        assert!(remove_retired_model(&app_dir).is_none(), "nothing to do the second time");
+        std::fs::remove_dir_all(&app_dir).unwrap();
+    }
 
     #[test]
     fn both_variants_are_pinned_to_immutable_revisions() {

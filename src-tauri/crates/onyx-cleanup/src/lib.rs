@@ -29,6 +29,7 @@ mod tagger;
 #[allow(dead_code)]
 mod v2;
 
+use std::sync::OnceLock;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -111,11 +112,59 @@ pub fn clean(text: &str, engine: &str, vocabulary: &[String]) -> Cleaned {
         None => heard,
         Some(observation) => Cleaned {
             ran: observation.fallback.is_none(),
-            text: cleaned,
+            text: if observation.fallback.is_none() { repair(text, &cleaned) } else { cleaned },
             latency_ms: observation.latency_ms,
             fallback: observation.fallback,
         },
     }
+}
+
+/// Two small artifacts of the tagger's rendering, fixed here rather than in
+/// the upstream code (kept byte-comparable with Hex):
+/// - it capitalises an ordinary word after a leading comma, as if a sentence
+///   started there ("Okay, this is" -> "Okay, This is");
+/// - removing a hesitation that sat between two commas mid-sentence leaves
+///   the first comma ("a bit, uh, too much" -> "a bit, too much").
+fn repair(heard: &str, cleaned: &str) -> String {
+    let text = keep_heard_case_after_commas(heard, cleaned);
+    drop_comma_left_by_hesitation(heard, &text)
+}
+
+/// "Okay, This" goes back to "Okay, this" when that is how it was heard.
+/// "I" and words the engine itself capitalised there (names) are kept.
+fn keep_heard_case_after_commas(heard: &str, cleaned: &str) -> String {
+    static AFTER_COMMA: OnceLock<regex::Regex> = OnceLock::new();
+    let after_comma = AFTER_COMMA.get_or_init(|| regex::Regex::new(r"(\S+), ([A-Z][a-z']*)\b").unwrap());
+    after_comma.replace_all(cleaned, |caps: &regex::Captures| {
+        let (before, word) = (&caps[1], &caps[2]);
+        if word == "I" || word.starts_with("I'") { return caps[0].to_string(); }
+        let lower = word[..1].to_lowercase() + &word[1..];
+        if heard.contains(&format!("{before}, {lower}")) && !heard.contains(&format!("{before}, {word}")) {
+            format!("{before}, {lower}")
+        } else {
+            caps[0].to_string()
+        }
+    }).into_owned()
+}
+
+/// "a bit, uh, too much": the hesitation was set off by commas inside a
+/// sentence, so once it is gone neither comma belongs. At the start of a
+/// sentence ("First, um, we go") the comma after the opener stays.
+fn drop_comma_left_by_hesitation(heard: &str, cleaned: &str) -> String {
+    static PAUSE: OnceLock<regex::Regex> = OnceLock::new();
+    let pause = PAUSE.get_or_init(|| regex::Regex::new(
+        r"(?i)([A-Za-z0-9']+), (?:(?:u+h+|u+m+|h?m+|hmm+|e+r+m?|a+h+|uhm)[,.]?\s+)*(?:u+h+|u+m+|h?m+|hmm+|e+r+m?|a+h+|uhm), ([A-Za-z0-9']+)").unwrap());
+    let mut text = cleaned.to_owned();
+    for found in pause.captures_iter(heard) {
+        let start = found.get(0).unwrap().start();
+        let sentence_start = heard[..start].rfind(['.', '?', '!', '\n']).map_or(0, |i| i + 1);
+        if heard[sentence_start..start].trim().is_empty() { continue; }
+        let joined = format!("{}, {}", &found[1], &found[2]);
+        if let Some(at) = text.find(&joined) {
+            text.replace_range(at..at + joined.len(), &format!("{} {}", &found[1], &found[2]));
+        }
+    }
+    text
 }
 
 /// The tagger was trained on English only: on Spanish it deleted the "no" in
@@ -213,6 +262,33 @@ pub fn remove_model() -> Result<(), String> {
 #[cfg(test)]
 mod onyx_tests {
     use super::*;
+
+    #[test]
+    fn repair_restores_case_after_a_leading_comma_but_keeps_i_and_names() {
+        // Real tagger output on the user's dictation and on similar openers.
+        assert_eq!(repair("Okay, this is a test that I'm dictating.", "Okay, This is a test that I'm dictating."),
+            "Okay, this is a test that I'm dictating.");
+        assert_eq!(repair("So, this is fine.", "So, This is fine."), "So, this is fine.");
+        // "I", a name the engine capitalised, and a real sentence start stay.
+        assert_eq!(repair("um so, i was thinking", "So, I was thinking"), "So, I was thinking");
+        assert_eq!(repair("Okay, I'm here.", "Okay, I'm here."), "Okay, I'm here.");
+        assert_eq!(repair("Thanks, Priya, see you.", "Thanks, Priya, see you."), "Thanks, Priya, see you.");
+        assert_eq!(repair("Okay. This is new.", "Okay. This is new."), "Okay. This is new.");
+    }
+
+    #[test]
+    fn repair_drops_the_comma_a_removed_hesitation_leaves_mid_sentence() {
+        assert_eq!(repair("I feel this is a bit, uh, too much.", "I feel this is a bit, too much."),
+            "I feel this is a bit too much.");
+        assert_eq!(repair("It's not post processing, but, uh, should take a look.", "It's not post processing, but, should take a look."),
+            "It's not post processing, but should take a look.");
+        // At the start of a sentence the comma after the opener is right.
+        assert_eq!(repair("First, um, we go.", "First, we go."), "First, we go.");
+        assert_eq!(repair("Done. Okay, uh, next one.", "Done. Okay, next one."), "Done. Okay, next one.");
+        // Real commas the speaker meant, and text the tagger left alone.
+        assert_eq!(repair("Apples, pears, and plums.", "Apples, pears, and plums."), "Apples, pears, and plums.");
+        assert_eq!(repair("We have to, uh, fix it.", "We have to fix it."), "We have to fix it.");
+    }
 
     #[test]
     fn english_check_skips_other_scripts_but_keeps_names_with_accents() {

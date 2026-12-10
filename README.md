@@ -63,7 +63,7 @@ Release notes for every version are on the [Releases page](https://github.com/sa
 
 **Local speech recognition**
 - **Parakeet**: Unified English with live GPU streaming, or TDT v3 for 25 languages.
-- **Cohere Transcribe**: a larger multilingual model.
+- **Cohere Transcribe 2**: Cohere's newest speech model, in 2.0 (most accurate) or 2.0 Nano (smaller and faster, best for computers without a strong graphics card). It is not a streaming model, so Onyx decodes each finished phrase while you keep talking and only the last one is left when you stop.
 - **Whisper Large v3 Turbo**: multilingual, in a compact Q8 or an unquantized F16 build.
 - All local engines use Vulkan on supported graphics cards (NVIDIA, AMD or Intel) with automatic CPU fallback. No CUDA installation is needed.
 - The selected model is loaded and warmed in the background so the first dictation is fast. The other local model is prepared when you open the Engine page, so switching engines is instant there.
@@ -88,8 +88,9 @@ Release notes for every version are on the [Releases page](https://github.com/sa
 - Editing: *"scratch that"*, *"delete last word"*, *"all caps that"*, *"make it a list"*
 
 **Getting your words right**
-- **Dictionary**: type a name or word the way you want it spelled. Onyx passes your words to the speech model where the engine supports it (Parakeet) and to AI cleanup, and fixes what it has learned it mishears (for example "Klein" for Cline) on every engine and cleanup option, including on-device and with AI off. File names, paths, addresses and everyday words are never changed.
+- **Dictionary**: type a name or word the way you want it spelled. Onyx passes your words to the speech model where the engine supports it (Parakeet) and to AI cleanup, and fixes what it has learned it mishears (for example "Klein" for Cline) on every engine and cleanup option, including on-device and with AI off. A made-up name that an engine spells by ear ("Sinara" or "Cinera" for Synara) is corrected too, when it sounds the same and is not an ordinary English word. File names, paths, addresses and everyday words are never changed.
 - **Auto-learning**: when you correct a word Onyx typed, a small prompt offers to add it to the Dictionary. Choose Yes to add it and to remember what was misheard; No, Escape or waiting dismisses it.
+- **Local cleanup**: a small on-device model (about 27 MB, from [Hex](https://github.com/anomalyco/hex)) removes filler words, stutters and self-corrections ("at 3, wait no, 4 pm" becomes "at 4 pm") and writes spoken email addresses and times properly. It only removes or re-cases words, never invents them, keeps your Dictionary words and snippet triggers, and runs in about 10 ms. On by default, English only, and it works with AI cleanup on or off.
 - **Snippets**: exact find-and-replace rules, for a word that is always misheard the same way or for expanding a shortcut such as `my email`.
 
 **History and Insights**
@@ -123,6 +124,9 @@ Everything between finishing a dictation and the text appearing runs as one pipe
   dictionary + snippets ----> preferred spellings and exact replacements
         |
         v
+  local cleanup ------------> filler words, stutters and self-corrections removed on-device
+        |
+        v
   email assembly -----------> "name at gmail dot com" becomes name@gmail.com
         |
         v
@@ -146,11 +150,11 @@ Everything between finishing a dictation and the text appearing runs as one pipe
 | Runs on | Graphics card (Vulkan) or CPU | Graphics card (Vulkan) or CPU | Graphics card (Vulkan) or CPU | Groq servers |
 | Network needed | No | No | No | Yes |
 | Audio leaves your computer | No | No | No | Yes |
-| Download | About 731 MB or 740 MB | About 2.4 GB | About 886 MB or 1.6 GB | None |
-| Languages | English (Unified), or 25 languages (TDT v3) | Multilingual | Multilingual | Multilingual |
-| Live streaming | Unified English | No | No | No |
+| Download | About 731 MB or 740 MB | About 2.35 GB (2.0) or 528 MB (Nano) | About 886 MB or 1.6 GB | None |
+| Languages | English (Unified), or 25 languages (TDT v3) | English | Multilingual | Multilingual |
+| Live streaming | Unified English | No (phrases decode while you talk) | No | No |
 
-**Parakeet Unified English** is the recommended starting point on most computers: it is fast, accurate, and transcribes while you speak. Choose **TDT v3** for other languages, **Cohere** for the strongest multilingual local model if you have the memory, or **Whisper** if you already prefer it.
+**Parakeet Unified English** is the recommended starting point on most computers: it is fast, accurate, and transcribes while you speak. Choose **TDT v3** for other languages, **Cohere Transcribe 2.0** for the most accurate local recognition if you have the memory (or **2.0 Nano** for a lighter, faster version), or **Whisper** if you already prefer it.
 
 Models download separately from the installer. Onyx checks each download's size and SHA-256 before using it. Speed and accuracy depend on your hardware, microphone and audio.
 
@@ -299,6 +303,7 @@ npx vite build                     # frontend production build
 | Audio | [`cpal`](https://github.com/RustAudio/cpal) capture and playback; Silero speech detection through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) |
 | Local recognition | GGUF inference through [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), Vulkan with CPU fallback |
 | On-device AI cleanup | [llama.cpp](https://github.com/ggml-org/llama.cpp) server with the S1-mini model, Vulkan or CPU |
+| Local cleanup | Hex's CleanupTaggerV3.1 ONNX tagger through [tract](https://github.com/sonos/tract) (pure Rust, CPU) |
 | Cloud services | Groq (recognition and text), Google Gemini (text) |
 | System integration | Win32 APIs for hotkeys, focus detection, accessibility, media control and text insertion |
 
@@ -326,6 +331,7 @@ Onyx/
     ├── local_llm.rs, gemini.rs # on-device and Gemini cleanup
     ├── write_mode.rs           # rewriting selected text
     ├── dictionary.rs, learning.rs, vocabulary.rs  # dictionary and auto-learning
+    ├── ../crates/onyx-cleanup/  # Hex's local cleanup tagger (its own crate)
     ├── sounds.rs, media_control.rs  # interface sounds and other apps' audio
     ├── overlay.rs              # pill window lifecycle
     ├── history.rs, history_audio.rs # history and kept recordings
@@ -382,7 +388,7 @@ History, recordings, the dictionary, snippets and settings stay on your computer
 
 **Auto mode picks the wrong style.** Add an app context rule on the AI page. Leave the app blank and set only a title filter to match a website in any browser.
 
-**A name is always transcribed wrong.** Add the preferred spelling to the Dictionary and turn on AI cleanup. For an unconditional replacement, add a Snippet.
+**A name is always transcribed wrong.** Add the preferred spelling to the Dictionary. Onyx fixes made-up names that are spelled by ear and remembers words you correct after dictating; AI cleanup helps with the rest. For an unconditional replacement, add a Snippet.
 
 ---
 
@@ -390,4 +396,4 @@ History, recordings, the dictionary, snippets and settings stay on your computer
 
 [MIT](LICENSE), (c) 2026 Sanirudh (sanirudh17)
 
-Built on [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), [Tauri](https://tauri.app), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [llama.cpp](https://github.com/ggml-org/llama.cpp), [OpenAI Whisper](https://github.com/openai/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) models (CC-BY-4.0). Some interaction ideas are adapted from [Hex](https://github.com/kitlangton/Hex) (MIT). Model licenses are listed in [Current local speech models](docs/CURRENT_LOCAL_MODELS.md).
+Built on [transcribe.cpp](https://github.com/anomalyco/transcribe.cpp), [Tauri](https://tauri.app), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [llama.cpp](https://github.com/ggml-org/llama.cpp), [OpenAI Whisper](https://github.com/openai/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache-2.0), and NVIDIA's [Parakeet](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) models (CC-BY-4.0). Some interaction ideas are adapted from [Hex](https://github.com/kitlangton/Hex) (MIT), and the local cleanup tagger and its runtime come from [Hex](https://github.com/anomalyco/hex) (MIT). Model licenses are listed in [Current local speech models](docs/CURRENT_LOCAL_MODELS.md).

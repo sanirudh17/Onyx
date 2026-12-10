@@ -1374,13 +1374,14 @@ async function refreshLocalCleanupState() {
     let text = "";
     if (localCleanupDownloading || status.installing) text = `Downloading the cleanup model (${mb} MB)…`;
     else if (!status.installed) text = currentSettings.localCleanup
-      ? `The cleanup model (${mb} MB) downloads automatically before your next dictation.`
+      ? `Downloads automatically (${mb} MB).`
       : "";
-    else if (currentSettings.localCleanup) text = status.loaded ? "Ready (loaded)" : "Ready";
     localCleanupStatusEl.textContent = text;
+    localCleanupStatusEl.classList.toggle("hidden", !text);
     localCleanupDeleteBtn.classList.toggle("hidden", !status.installed || localCleanupDownloading);
   } catch {
     localCleanupStatusEl.textContent = "";
+    localCleanupStatusEl.classList.add("hidden");
   }
 }
 
@@ -3120,6 +3121,54 @@ new MutationObserver(records => {
     }
   }
 }).observe(document.body, { childList: true, subtree: true });
+
+// Model rows (Download/Delete, Off/On). A 30px control is 37.5 device pixels
+// at 125%, so a row that lands between device pixels (after a two-line hint,
+// another engine's row, a resize) draws its buttons a pixel short with the
+// label a pixel low. Shift each visible row by less than a pixel onto the
+// device grid so every row renders like the others. Each control is snapped
+// on its own: it is centred against a taller dropdown inside its row.
+let snapQueued = false;
+function snapModelRows() {
+  snapQueued = false;
+  const controls = [...document.querySelectorAll<HTMLElement>(".model-row > button, .model-row > .toggle-group")];
+  for (const control of controls) { control.style.marginTop = ""; control.style.marginBottom = ""; }
+  const ratio = window.devicePixelRatio || 1;
+  const offsets = controls.map((control) => {
+    const top = control.getBoundingClientRect().top * ratio;
+    // Aim an eighth of a pixel past the grid line. Measured in WebView2 by
+    // sweeping a control across one device pixel: at 125% a 30px button
+    // draws its label centred (13/13) from 0 to 0.25 past the line and a
+    // pixel low beyond that, and Off/On is stable from 0 to 0.4. Aiming at
+    // the line itself sits on the edge, where 0.01px decides the result.
+    return control.offsetParent ? (Math.round(top - 0.125) + 0.125 - top) / ratio : 0;
+  });
+  // Equal and opposite margins move the control without moving anything
+  // else, and unlike position/transform they create no separately rounded
+  // paint layer.
+  controls.forEach((control, index) => {
+    const shift = offsets[index];
+    if (Math.abs(shift) < 0.0005) return;
+    control.style.marginTop = `${shift.toFixed(4)}px`;
+    control.style.marginBottom = `${(-shift).toFixed(4)}px`;
+  });
+}
+function queueModelRowSnap() {
+  if (snapQueued) return;
+  snapQueued = true;
+  requestAnimationFrame(snapModelRows);
+}
+const rowSnapObserver = new ResizeObserver(queueModelRowSnap);
+// A control that is shown or hidden (Delete appears once a model is on disk)
+// resizes itself, not necessarily its row, so watch the controls as well.
+document.querySelectorAll<HTMLElement>(".model-row, .model-row > button, .model-row > .toggle-group").forEach((el) => {
+  rowSnapObserver.observe(el);
+  const list = el.closest<HTMLElement>(".settings-list");
+  if (list) rowSnapObserver.observe(list);
+});
+window.addEventListener("resize", queueModelRowSnap);
+window.addEventListener("scroll", queueModelRowSnap, { capture: true, passive: true });
+void document.fonts?.ready.then(queueModelRowSnap);
 
 // Initialise immediately (script is at end of body) and also on DOM ready for safety
 initCustomSelects();

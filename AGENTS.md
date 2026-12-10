@@ -45,7 +45,7 @@ All `<select>` elements must use the custom dark panel that matches `.app-picker
 
 - TypeScript: `C:\Users\sanir\Typr\node_modules\.bin\tsc.cmd --noEmit --project tsconfig.json` (or `npx tsc`) — must be clean.
 - Frontend: `vite build` — must succeed (catches `style.css` stray `}`).
-- Rust: `cargo test --lib` (needs dummy `src-tauri/binaries/*.dll` + `whisper-*.exe` placeholders if `tauri.conf.json` resources are missing). Current baseline: 352 passed.
+- Rust: `cargo test --lib` (needs dummy `src-tauri/binaries/*.dll` + `whisper-*.exe` placeholders if `tauri.conf.json` resources are missing). Current baseline: 576 passed.
 - Local cleanup crate: `cargo test -p onyx-cleanup` (its own tests are not part of `--lib`). Real-model check: `cargo run --release -p onyx-cleanup --example eval -- <models-folder>`.
 - Do not edit `package.json` manually for deps — use install command.
 
@@ -75,7 +75,10 @@ rest byte-comparable with upstream so later Hex fixes can be diffed in.
   recorder wait on it longer.
 - Every enabled dictionary spelling and snippet trigger is passed as a
   protected term (`Dictionary::protected_terms`, uncapped).
-- English only (`looks_english` skips other scripts). The model downloads on
+- English only (`looks_english` skips other scripts).
+- `lib.rs::repair` fixes two rendering artifacts in Onyx code, not upstream:
+  a capital after a leading comma ("Okay, This") and the comma left where a
+  hesitation between two commas was removed ("a bit, too much"). The model downloads on
   demand (27 MB, SHA-256 pinned) into `<app dir>/cleanup-v3/`.
 
 ## 7. Cohere Transcribe 2 is not a streaming model
@@ -86,4 +89,5 @@ from `gguf_asr::BufferedLive` (decode finished chunks while the user talks).
 Runs use `language = en` and `TimestampKind::None` (`gguf_asr::run_options`);
 `Auto` would run the word-alignment heads on every dictation for nothing.
 Cohere 1 (03-2026) is removed from the app; only a saved `03_2026` setting
-value is still mapped to `2.0` so old configs load.
+value is still mapped to `2.0` so old configs load, and its old 2.4 GB folder
+is deleted once at startup (`transcribe_cohere::remove_retired_model`).

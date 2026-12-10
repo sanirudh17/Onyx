@@ -52,6 +52,54 @@ fn heard_form(heard: &str, preferred: &str) -> Option<HeardForm> {
     if crate::ai_postprocess::known_english_word(&heard.to_lowercase()) { Some(HeardForm::AsName) } else { Some(HeardForm::Always) }
 }
 
+/// How an English speaker would say a written name, coarsely: enough to
+/// tell that "Cinera", "Sinara" and "Synara" are one name and that "sooner"
+/// is not. ASCII letters only.
+struct Sound {
+    /// The word as sounded: c before e/i/y -> s, other c/q -> k, ph -> f,
+    /// x -> ks, z -> s, y after the first letter -> i, doubled letters once.
+    spoken: String,
+    /// `spoken` without vowels, h or w.
+    consonants: String,
+    /// Separate vowel groups in `spoken`.
+    syllables: usize,
+}
+
+impl Sound {
+    fn of(word: &str) -> Option<Sound> {
+        if word.is_empty() || !word.chars().all(|c| c.is_ascii_alphabetic()) { return None; }
+        let letters: Vec<char> = word.to_ascii_lowercase().chars().collect();
+        let mut spoken = String::new();
+        let mut i = 0;
+        while i < letters.len() {
+            let next = letters.get(i + 1).copied();
+            let sound: &str = match (letters[i], next) {
+                ('p', Some('h')) => { i += 1; "f" }
+                ('c', Some('k')) => { i += 1; "k" }
+                ('c', Some('e' | 'i' | 'y')) => "s",
+                ('c' | 'q', _) => "k",
+                ('x', _) => "ks",
+                ('z', _) => "s",
+                ('y', _) if i > 0 => "i",
+                (c, _) => { spoken.push(c); i += 1; continue; }
+            };
+            spoken.push_str(sound);
+            i += 1;
+        }
+        let mut deduped = String::with_capacity(spoken.len());
+        for c in spoken.chars() { if !deduped.ends_with(c) { deduped.push(c); } }
+        let vowel = |c: char| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u');
+        let consonants = deduped.chars().filter(|&c| !vowel(c) && c != 'h' && c != 'w').collect();
+        let mut syllables = 0;
+        let mut in_vowel = false;
+        for c in deduped.chars() {
+            if vowel(c) && !in_vowel { syllables += 1; }
+            in_vowel = vowel(c);
+        }
+        Some(Sound { spoken: deduped, consonants, syllables })
+    }
+}
+
 /// The word at `start` is capitalised and follows another word in the same
 /// sentence ("available in Klein"), so it is being used as a name.
 fn capitalised_mid_sentence(text: &str, start: usize) -> bool {
@@ -488,7 +536,7 @@ impl Dictionary {
                 }
             }
         }
-        if pairs.is_empty() { return text.to_string(); }
+        if pairs.is_empty() { return self.apply_sound_alikes(text); }
         // Longest first, so a phrase wins over a word inside it.
         pairs.sort_by_key(|(heard, _, _)| std::cmp::Reverse(heard.len()));
         let mut result = text.to_string();
@@ -507,7 +555,60 @@ impl Dictionary {
             out.push_str(&result[cursor..]);
             result = out;
         }
-        result
+        self.apply_sound_alikes(&result)
+    }
+
+    /// Fix a made-up dictionary name that the engine spelled by ear: Parakeet
+    /// and Cohere 2 take no usable recognition hints, so "Synara" comes back
+    /// as "Sinara", "Cinera" or "Cinnera" depending on the voice, and a fixed
+    /// alias list cannot keep up.
+    ///
+    /// Much narrower than the fuzzy matching removed in October (which
+    /// rewrote "let's" as "notes"). Every condition must hold:
+    /// - the dictionary term is one invented word of 5+ letters, not an
+    ///   acronym and not ordinary English ("Synara", "Anirudh"; not "Glint");
+    /// - the heard word is not ordinary English and stands alone (never part
+    ///   of a path, address or identifier);
+    /// - both sound the same: identical consonants (c before e/i/y is s, y is
+    ///   a vowel), the same number of syllables, and at most one sound apart.
+    ///   "Sooner" and "sinner" (two syllables) or "Sonora" (two sounds apart)
+    ///   are left alone.
+    fn apply_sound_alikes(&self, text: &str) -> String {
+        let targets: Vec<(&str, Sound)> = self.entries.iter()
+            .filter(|e| e.enabled)
+            .map(|e| e.canonical_term.trim())
+            .filter(|term| term.chars().count() >= 5 && term.chars().all(|c| c.is_ascii_alphabetic())
+                && !term.chars().all(|c| c.is_ascii_uppercase())
+                && !crate::ai_postprocess::known_english_word(&term.to_lowercase()))
+            .filter_map(|term| Sound::of(term).filter(|s| s.consonants.len() >= 3).map(|s| (term, s)))
+            .collect();
+        if targets.is_empty() { return text.to_string(); }
+        // A word that is itself in the Dictionary or a snippet trigger was
+        // chosen on purpose, even if it sounds like another entry.
+        let chosen: std::collections::HashSet<String> = self.entries.iter()
+            .flat_map(|e| e.canonical_term.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>())
+            .chain(self.replacements.iter().flat_map(|r| r.find.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>()))
+            .collect();
+        static WORD: OnceLock<Regex> = OnceLock::new();
+        let word = WORD.get_or_init(|| Regex::new(r"[A-Za-z]+").unwrap());
+        let mut out = String::with_capacity(text.len());
+        let mut cursor = 0;
+        for found in word.find_iter(text) {
+            let heard = found.as_str();
+            if heard.len() < 4 || !standalone_word(text, found.start(), found.end()) { continue; }
+            let lower = heard.to_lowercase();
+            if crate::ai_postprocess::known_english_word(&lower) || crate::vocabulary::is_everyday(&lower)
+                || chosen.contains(&lower) { continue; }
+            let Some(sound) = Sound::of(heard) else { continue };
+            let Some((term, _)) = targets.iter().find(|(term, target)| !heard.eq_ignore_ascii_case(term)
+                && target.consonants == sound.consonants && target.syllables == sound.syllables
+                && strsim::levenshtein(&target.spoken, &sound.spoken) <= 1) else { continue };
+            out.push_str(&text[cursor..found.start()]);
+            out.push_str(term);
+            cursor = found.end();
+        }
+        out.push_str(&text[cursor..]);
+        out
     }
 
     /// A shortcut dictated by itself is an explicit request for its saved text.
@@ -605,8 +706,36 @@ mod tests {
         let dict = Dictionary { entries: vec![
             entry("Cline", &["Klein"]), entry("Glint", &["Blint"]), entry("NPTEL", &["NPDEL"]),
             entry("Qwen", &["QEN"]), entry("Gemini", &["Gymnick"]), entry("Claude", &["cloud"]),
-            entry("Supabase", &["supper base"]), disabled,
+            entry("Supabase", &["supper base"]), entry("Synara", &["Sinara"]), disabled,
         ], ..Default::default() };
+        // Cohere Transcribe 2 (no recognition hints) heard the user's "Synara".
+        assert_eq!(dict.apply_learned_spellings("I think we need to create a PR for Sinara and how it just consumes memory."),
+            "I think we need to create a PR for Synara and how it just consumes memory.");
+        assert_eq!(dict.apply_learned_spellings("sinara is slow"), "Synara is slow");
+        // Parakeet Unified and Cohere 2 ignore recognition hints and spell the
+        // name by ear; the spelling varies with the voice.
+        let named = Dictionary { entries: vec![entry("Synara", &[]), entry("Anirudh", &[]), entry("Glint", &[]),
+            entry("NPTEL", &[]), entry("Herdr", &[])], ..Default::default() };
+        for (heard, fixed) in [
+            ("I think we need to create a PR for Cinera.", "I think we need to create a PR for Synara."),
+            ("Cinnera is using too much memory on my system.", "Synara is using too much memory on my system."),
+            ("The dictionary word is cinera, but it always gets it wrong.", "The dictionary word is Synara, but it always gets it wrong."),
+            ("Open Sinara and Synera, then ask Anirud.", "Open Synara and Synara, then ask Anirudh."),
+            ("Cinera's memory use is high.", "Synara's memory use is high."),
+        ] { assert_eq!(named.apply_learned_spellings(heard), fixed, "{heard}"); }
+        // Two Dictionary names that sound alike, and a snippet trigger, are
+        // each kept as said.
+        let mut both = Dictionary { entries: vec![entry("Synara", &[]), entry("Sinara", &[])], ..Default::default() };
+        assert_eq!(both.apply_learned_spellings("Sinara and Synara."), "Sinara and Synara.");
+        both.entries.pop();
+        both.replacements.push(ReplacementEntry { find: "cinera".into(), replace: "x".into(), ..Default::default() });
+        assert_eq!(both.apply_sound_alikes("type cinera now"), "type cinera now");
+        // Ordinary words and different names that share the consonants stay.
+        for text in ["I'd rather do it sooner.", "Sinner, sonar, snare and snore.", "We flew to Sonora with the senora.",
+                     "Sinatra sang it.", "Sienna is a colour.", "The scenery is nice.", "Glint and glints.",
+                     "see cinera.txt and mail cinera@example.com or src/cinera", "Synara is right."] {
+            assert_eq!(named.apply_learned_spellings(text), text, "{text}");
+        }
         // The real misses from history, now fixed with any engine or cleanup.
         assert_eq!(dict.apply_learned_spellings("insufficient credits available in Klein despite"), "insufficient credits available in Cline despite");
         assert_eq!(dict.apply_learned_spellings("those are the seven under Klein or so."), "those are the seven under Cline or so.");

@@ -223,7 +223,7 @@
             <div class="setting-row setting-child hidden" id="cohere-settings">
               <div class="setting-label">
                 <span class="label-text">Cohere model</span>
-                <span class="label-hint">Cohere Transcribe 2, the most accurate open speech model, on your GPU with CPU fallback. It finishes each phrase while you keep talking, so only the last phrase is left when you stop. Nano is about 4&times; faster with slightly lower accuracy.</span>
+                <span class="label-hint">Cohere&rsquo;s newest speech model, run locally with automatic acceleration. Choose 2.0 for accuracy or Nano for speed.</span>
               </div>
               <div class="setting-control">
                 <div class="model-row">
@@ -254,8 +254,8 @@
             <div class="setting-row" id="local-cleanup-row">
               <div class="setting-label">
                 <span class="label-text">Local cleanup</span>
-                <span class="label-hint">Removes &ldquo;um&rdquo;, stutters, false starts and &ldquo;x, wait, no, y&rdquo; self-corrections, and formats spoken emails and times. A small on-device tagger (about 27 MB): it only removes or re-cases words, never invents them, and always keeps your Dictionary words. English only.</span>
-                <span id="local-cleanup-status" class="label-hint" aria-live="polite"></span>
+                <span class="label-hint">Strips filler words, stutters and self-corrections before your text is pasted. On-device (27 MB), English only.</span>
+                <span id="local-cleanup-status" class="label-hint hidden" aria-live="polite"></span>
               </div>
               <div class="setting-control">
                 <div class="model-row">

@@ -1725,6 +1725,14 @@ fn main() {
     // Local cleanup loads lazily on the first capture (downloading its 27 MB
     // model on demand), never at launch: startup stays as fast as before.
     typr_lib::cleanup_tagger::init(app_dir.clone(), settings.local_cleanup);
+    {
+        let app_dir = app_dir.clone();
+        std::thread::spawn(move || match typr_lib::transcribe_cohere::remove_retired_model(&app_dir) {
+            Some(Ok(())) => typr_lib::debug_log::log(&app_dir, "Removed the retired Cohere Transcribe 03-2026 model (2.4 GB)"),
+            Some(Err(error)) => typr_lib::debug_log::log(&app_dir, &format!("Could not remove the retired Cohere Transcribe 03-2026 model: {error}")),
+            None => {}
+        });
+    }
     let runtime_settings = typr_lib::settings::RuntimeSettings {
         acceleration: Mutex::new(settings.whisper_acceleration.clone()),
     };
