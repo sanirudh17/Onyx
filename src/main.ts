@@ -3216,7 +3216,10 @@ function checkForUpdateOnce(): Promise<Update | null> {
   return updateCheckInFlight;
 }
 
+let updateInstalling = false;
 async function installUpdate(update: Update) {
+  if (updateInstalling) return;
+  updateInstalling = true;
   updateBanner.classList.add("hidden");
   updateBtn.disabled = true;
   updateBtn.textContent = "Downloading…";
@@ -3251,18 +3254,27 @@ async function installUpdate(update: Update) {
     updateStatus.textContent = `Update failed: ${String(e)}`;
     updateBtn.disabled = false;
     updateBtn.textContent = "Retry";
+    updateInstalling = false;
   }
 }
 
 /// Shows the banner unless this exact version was already dismissed. The comparison is an
 /// equality check, not an ordering one: dismissing 0.1.3 must not also silence 0.1.4, and a
 /// release that is pulled and re-cut keeps its identity.
+function updatesPanelVisible(): boolean {
+  return !!document.getElementById("section-settings")?.classList.contains("active")
+    && !!document.getElementById("section-general")?.classList.contains("active");
+}
+
 function showUpdateBanner(version: string) {
-  if (version === (currentSettings?.dismissedUpdateVersion || "")) return;
+  if (updateInstalling || version === (currentSettings?.dismissedUpdateVersion || "")) return;
   // The Updates panel carries the same news as its status line and button; while the user
   // is looking at it the banner would be a duplicate prompt. This also covers a launch
   // check that lands after the user has already opened the panel.
-  if (document.getElementById("section-general")?.classList.contains("active")) return;
+  // "section-general" is a Settings tab and stays active while other pages are
+  // shown, so the Settings page itself must be open too (it was missed, and the
+  // banner never appeared).
+  if (updatesPanelVisible()) return;
   updateBannerText.textContent = `Onyx ${version} is available.`;
   updateBanner.classList.remove("hidden");
 }
@@ -3322,6 +3334,21 @@ async function runUpdateCheck(userAsked: boolean) {
 
 updateBtn.addEventListener("click", () => runUpdateCheck(true));
 
+// Onyx usually lives in the tray for days, so a check at launch alone can miss a
+// release for a long time. Check again when the window is brought up, at most
+// every few hours; an update already found is simply shown again.
+const UPDATE_RECHECK_MS = 4 * 60 * 60 * 1000;
+let lastUpdateCheckAt = 0;
+function recheckForUpdateOnShow() {
+  if (document.visibilityState !== "visible" || !currentSettings) return;
+  if (pendingUpdate) { showUpdateBanner(pendingUpdate.version); return; }
+  if (Date.now() - lastUpdateCheckAt < UPDATE_RECHECK_MS) return;
+  lastUpdateCheckAt = Date.now();
+  void runUpdateCheck(false);
+}
+document.addEventListener("visibilitychange", recheckForUpdateOnShow);
+window.addEventListener("focus", recheckForUpdateOnShow);
+
 // Initialize
 getVersion()
   .then((v) => {
@@ -3358,5 +3385,6 @@ initDictionaryFeature({ settings: () => currentSettings, save: saveSettings, toa
 loadSettings().finally(() => {
   clearTimeout(revealTimer);
   revealWindow();
+  lastUpdateCheckAt = Date.now();
   runUpdateCheck(false);
 });
